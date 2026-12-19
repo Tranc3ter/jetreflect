@@ -297,10 +297,6 @@ def build_parser():
                    help="ask once per group which axis is the incoming jet")
     p.add_argument("--label-frame", type=int, default=None,
                    help="frame used for the --label question (default: middle)")
-    p.add_argument("--label", action="store_true",
-                   help="ask once per group which axis is the incoming jet")
-    p.add_argument("--label-frame", type=int, default=None,
-                   help="frame used for the --label question (default: middle)")
 
     p = sub.add_parser("review", help="show QC montages and sign them off")
     p.add_argument("root")
@@ -322,9 +318,6 @@ def build_parser():
     p.add_argument("--force", action="store_true")
     p.add_argument("--no-review", action="store_true",
                    help="skip the interactive QC sign-off")
-    p.add_argument("--label", action="store_true",
-                   help="ask once per group which axis is the incoming jet")
-    p.add_argument("--label-frame", type=int, default=None)
     p.add_argument("--label", action="store_true",
                    help="ask once per group which axis is the incoming jet")
     p.add_argument("--label-frame", type=int, default=None)
