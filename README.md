@@ -157,7 +157,13 @@ python scripts/01_mark_baseline.py "<根目录>" --group 2.5
   "diameter_p2": [397.1, 208.4],
   "diameter_frame": "..._00001000.tif",
   "diameter_px_per_mm": 41.063,
-  "diameter_source": "manual"
+  "diameter_source": "manual",
+
+  "jet_label": {                        // 02 --label 写入：哪条轴是入射
+    "schema": "jetreflect/label-1", "frame": 1000,
+    "theta_i": 53.35, "theta_r": 71.03, "picked": "B",
+    "operator": "31702", "at": "2026-12-19T16:24:10+08:00"
+  }
 }
 ```
 
@@ -184,6 +190,23 @@ python scripts/02_measure.py "<根目录>" --group 2,2.5 --stride 2 --force
 | `--engine v2\|legacy` | 覆盖 config 里的引擎（legacy 只用于复现老数据） |
 | `--workers N` | 并行线程（默认 1；2–4 略有帮助） |
 | `--force` | 已有 `result.json` 也重算 |
+| `--label` | 每组先弹一帧：A/B 两条轴，人工按 `A` / `B` 指定哪条是入射 |
+| `--label-frame N` | 弹哪一帧（默认中间帧） |
+
+**每组先人工指定一次“哪条是入射”**（防止入射/出流对调，`--label`）：
+
+```bash
+python scripts/02_measure.py "<数据集>" --label            # 每组弹一帧，按 A / B
+python scripts/02_measure.py "<数据集>" --label --label-frame 1000
+```
+
+* 弹窗里红色标 **A**、绿色标 **B**，按 `A`＝A 是入射、按 `B`＝B 是入射（对调），`S` 跳过，`Q` 退出；
+* 选择写入 `<组>/baseline.json` 的 `jet_label`（含 `theta_i/theta_r`、帧号、操作人、时间）；
+* 之后该组每一帧都用它作先验：两条轴若“反着”更符合先验，就自动交换后再算角度
+  （`result.json` 每帧的 `swapped` 字段会记录）；不指定 `--label` 时若 baseline 里已有
+  `jet_label` 也会自动使用；
+* 同一组前后帧的射流方向大致不变，所以逐帧处理时还会用**上一帧的 (θi, θr)** 继续约束
+  （单线程时；`--workers>1` 只用组先验）。
 
 **单帧 / 几帧预览**（只看图，不写正式结果）——直接用 `02`，不需要额外脚本：
 

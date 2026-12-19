@@ -236,11 +236,11 @@ def _run_one(ctx, path, idx):
     return row
 
 
-def _run_v2(scene, path, idx):
+def _run_v2(scene, path, idx, prior=None):
     """One frame; never raises, so a single bad frame cannot kill a 2000-frame
     group in the middle of an unattended run."""
     try:
-        return v2.measure(scene, path, frame=int(idx))
+        return v2.measure(scene, path, frame=int(idx), prior=prior)
     except Exception as e:                                # noqa: BLE001
         row = v2.new_row(path, int(idx))
         row["why"] = "exception: %s" % e
@@ -248,7 +248,14 @@ def _run_v2(scene, path, idx):
 
 
 def measure_group(root, group, cfg, stride=1, workers=None, force=False,
-                  verbose=True, out_name=OUT_NAME, frames=None):
+                  verbose=True, out_name=OUT_NAME, frames=None,
+                  label=None, label_frame=None):
+    """Measure one group.
+
+    ``label``: ask once per group (on one frame) which axis is the incoming jet;
+    the answer is stored in ``baseline.json`` as ``jet_label`` and used as the
+    prior for every frame (so the two axes cannot be swapped by accident).
+    """
     engine = cfg.get("engine", "v2")
     od = out_dir(group, out_name)
     res_path = os.path.join(od, "result.json")
@@ -272,6 +279,20 @@ def measure_group(root, group, cfg, stride=1, workers=None, force=False,
         print("  [fail] %-22s %s" % (group["label"], why))
         return None
 
+    # ---- 每组先人工指定一次"哪条是入射"（结果存进 baseline.json）----
+    prior = None
+    if engine != "legacy":
+        base_path = os.path.join(group["dir"], "baseline.json")
+        base = read_json(base_path) or {}
+        lab = base.get("jet_label")
+        if label is None:
+            label = False
+        if label:
+            lab = label_group(root, group, cfg, label_frame, ctx=ctx)
+        if lab and lab.get("theta_i") is not None \
+                and lab.get("theta_r") is not None:
+            prior = (float(lab["theta_i"]), float(lab["theta_r"]))
+
     jobs = [(images[i], i) for i in idx if 0 <= i < len(images)]
     rows = []
     if workers is None:
@@ -279,18 +300,115 @@ def measure_group(root, group, cfg, stride=1, workers=None, force=False,
     runner = _run_one if engine == "legacy" else _run_v2
     if workers <= 1 or len(jobs) <= 2:
         for n, (path, i) in enumerate(jobs):
-            rows.append(runner(ctx, path, i))
+            row = (runner(ctx, path, i) if engine == "legacy"
+                   else runner(ctx, path, i, prior))
+            rows.append(row)
+            if prior is not None and row.get("status") == "ok" \
+                    and row.get("theta_i") is not None \
+                    and row.get("theta_r") is not None:
+                prior = (float(row["theta_i"]), float(row["theta_r"]))
             if verbose and (n + 1) % 40 == 0:
                 print("    %s %d/%d" % (group["label"], n + 1, len(jobs)))
     else:
         with ThreadPoolExecutor(max_workers=workers) as ex:
-            futs = [ex.submit(runner, ctx, path, i) for path, i in jobs]
+            if engine == "legacy":
+                futs = [ex.submit(runner, ctx, path, i)
+                        for path, i in jobs]
+            else:
+                futs = [ex.submit(runner, ctx, path, i, prior)
+                        for path, i in jobs]
             for n, f in enumerate(futs):
                 rows.append(f.result())
                 if verbose and (n + 1) % 40 == 0:
                     print("    %s %d/%d" % (group["label"], n + 1, len(jobs)))
     return _write_group_outputs(root, group, cfg, ctx, rows, od,
                                 frames_expected=len(idx))
+
+
+def label_group(root, group, cfg, frame_idx=None, ctx=None, canvas=(1100, 820)):
+    """Ask the operator which of the two detected axes is the *incoming* jet.
+
+    One frame per group: the two axes are drawn (A = red, B = green) and the
+    operator presses ``A`` / ``B`` (``S`` skip, ``Q`` quit).  The choice is
+    stored in ``<group>/baseline.json`` as ``jet_label`` and becomes the prior
+    for every frame of the group.
+    """
+    import cv2
+    ctx = ctx or build_scene(group, cfg)[0]
+    if ctx is None:
+        print("  [fail] %-22s no scene" % group["label"])
+        return None
+    images = group["images"]
+    if not images:
+        return None
+    idx = int(frame_idx) if frame_idx is not None else len(images) // 2
+    idx = max(0, min(len(images) - 1, idx))
+    path = images[idx]
+    row = v2.measure(ctx, path, frame=idx)
+    if row.get("inc_line") is None:
+        print("  [fail] %-22s frame %d: %s"
+              % (group["label"], idx, row.get("why") or "no axis"))
+        return None
+    vis = v2.draw(imread(path), ctx, row, group=group["label"], scale=1.0)
+    h, w = vis.shape[:2]
+
+    def _mid_text(seg, text, col):
+        if not seg:
+            return
+        mx = 0.5 * (seg[0][0] + seg[1][0])
+        my = 0.5 * (seg[0][1] + seg[1][1])
+        cv2.putText(vis, text, (int(mx) - 8, int(my) - 8),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.3, col, 2, cv2.LINE_AA)
+
+    inc = row.get("inc_line")
+    if inc:
+        ln = geom.Line.from_dict(inc)
+        seg = ln.clip(w, h) if ln is not None else None
+        _mid_text(seg, "A", (0, 0, 255))
+    if row.get("ref_seg"):
+        _mid_text(row["ref_seg"], "B", (0, 220, 0))
+    elif row.get("ref_line"):
+        ln = geom.Line.from_dict(row["ref_line"])
+        seg = ln.clip(w, h) if ln is not None else None
+        _mid_text(seg, "B", (0, 220, 0))
+    cv2.putText(vis, "A = incoming?  press A / B (swap) / S skip / Q quit",
+                (8, h - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (40, 40, 40), 1,
+                cv2.LINE_AA)
+    title = "jetreflect label  %s  f%d" % (group["label"], idx)
+    cv2.namedWindow(title, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(title, vis.shape[1], vis.shape[0])
+    ans = None
+    while ans is None:
+        cv2.imshow(title, vis)
+        k = cv2.waitKeyEx(30) & 0xFF
+        if k in (ord("a"), ord("A")):
+            ans = "a"
+        elif k in (ord("b"), ord("B")):
+            ans = "b"
+        elif k in (ord("s"), ord("S"), 27):
+            ans = "skip"
+        elif k in (ord("q"), ord("Q")):
+            ans = "quit"
+    cv2.destroyWindow(title)
+    if ans in ("skip", "quit"):
+        return None
+    ti = float(row.get("theta_i")) if row.get("theta_i") is not None else None
+    tr = float(row.get("theta_r")) if row.get("theta_r") is not None else None
+    if ans == "b":
+        ti, tr = tr, ti
+    lab = {"schema": "jetreflect/label-1", "frame": idx,
+           "file": os.path.basename(path), "theta_i": ti, "theta_r": tr,
+           "picked": "A" if ans == "a" else "B",
+           "operator": _operator(), "at": now_iso()}
+    path_b = os.path.join(group["dir"], "baseline.json")
+    base = read_json(path_b) or {}
+    base["jet_label"] = lab
+    write_json(path_b, base)
+    print("  [label] %-22s f%d  %s is incoming  (th_i=%s  th_r=%s)"
+          % (group["label"], idx, lab["picked"],
+             "%.2f" % ti if ti is not None else "-",
+             "%.2f" % tr if tr is not None else "-"))
+    return lab
 
 
 def _robust(v):

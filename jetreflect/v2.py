@@ -158,9 +158,17 @@ def track(view, seed, prm, p, dirs=(1, -1), max_miss=None, avoid=None):
             if miss > max_miss:
                 break
             if len(hist) >= 3:
-                yy = np.array([q[0] for q in hist[-6:]], float)
-                xx = np.array([q[1] for q in hist[-6:]], float)
-                slope = float(np.clip(np.polyfit(yy, xx, 1)[0], -3.0, 3.0))
+                hh = hist[-6:]
+                m = len(hh)
+                sy = sx = syy = sxy = 0.0
+                for hy, hx in hh:
+                    sy += hy
+                    sx += hx
+                    syy += hy * hy
+                    sxy += hy * hx
+                den = m * syy - sy * sy
+                slope = ((m * sxy - sy * sx) / den) if den > 1e-9 else 0.0
+                slope = float(np.clip(slope, -3.0, 3.0))
                 pred += sgn * step * slope
             lo, hi = view.span(y, float(p["wall_margin"]))
             lo = int(max(lo, pred - halfwin))
@@ -405,7 +413,7 @@ def _reflected(scene, img, inc, impact):
     xp, yp = float(imp[0]), float(imp[1])
     s = 1.0 if float(view.dist((xp + 2.0, yp))) >= \
         float(view.dist((xp - 2.0, yp))) else -1.0
-    bg = float(np.percentile(view.img, 80))
+    bg = float(np.percentile(view.img[::4, ::4], 80))
     if bg < 90:                                    # underexposed frame
         return None, "invalid", "frame too dark (bg %.0f)" % bg
 
@@ -488,8 +496,39 @@ def new_row(path, frame=None):
             "ref_seg": None, "ref_source": None}
 
 
-def measure(scene, path, frame=None):
-    """Measure one frame.  ``theta_r = None`` means *no outgoing stream*."""
+def _detect_pair(scene, img):
+    """Track both jets.  Returns ``(inc, ref, imp, status, why)``.
+
+    ``inc`` and ``ref`` are the raw detections (no label/prior applied): they
+    may be swapped when the incoming jet is not the one the seeder picked.
+    """
+    inc, why = _incident(scene, img)
+    if inc is None:
+        return None, None, None, "invalid", why
+    imp = inc["line"].intersect(scene.base)
+    h, w = img.shape[:2]
+    if imp is None or not (0 <= imp[0] <= w - 1 and 0 <= imp[1] <= h - 1):
+        return inc, None, None, "invalid", "impact outside frame"
+    ref, status, why = _reflected(scene, img, inc, imp)
+    return inc, ref, imp, status, why
+
+
+def _prefer_swap(a, b, prior, tol=0.5):
+    """Should the two axes be exchanged to match ``prior`` (theta_i, theta_r)?"""
+    if not prior:
+        return False
+    pi, pr = prior
+    same = abs(a - pi) + abs(b - pr)
+    swap = abs(b - pi) + abs(a - pr)
+    return swap + tol < same
+
+
+def measure(scene, path, frame=None, prior=None):
+    """Measure one frame.  ``theta_r = None`` means *no outgoing stream*.
+
+    ``prior`` is ``(theta_i, theta_r)`` from the labelled reference frame or
+    the previous frame; the two axes are swapped when that fits it better.
+    """
     out = new_row(path, frame)
     try:
         img = imread(path)
@@ -502,36 +541,50 @@ def measure(scene, path, frame=None):
                       % (scene.image_size, img.shape[1], img.shape[0]))
         return out
 
-    inc, why = _incident(scene, img)
+    inc, ref, imp, status, why = _detect_pair(scene, img)
     if inc is None:
         out["why"] = why
         return out
-    out["inc_line"] = inc["line"].to_dict()
-    out["rms_i"] = inc["rms"]
-    out["n_i"] = inc["n"]
-    out["theta_i"] = float(geom.angle_to_normal(inc["line"].d, scene.base.n))
 
-    imp = inc["line"].intersect(scene.base)
-    h, w = img.shape[:2]
-    if imp is None or not (0 <= imp[0] <= w - 1 and 0 <= imp[1] <= h - 1):
-        out["why"] = "impact outside frame"
-        return out
-    out["x_imp"], out["y_imp"] = float(imp[0]), float(imp[1])
+    inc_line = inc["line"]
+    theta_i = float(geom.angle_to_normal(inc_line.d, scene.base.n))
+    inc_rms, inc_n = inc["rms"], inc["n"]
 
-    ref, status, why = _reflected(scene, img, inc, imp)
     if ref is None:
+        out["inc_line"] = inc_line.to_dict()
+        out["rms_i"] = inc_rms
+        out["n_i"] = inc_n
+        out["theta_i"] = theta_i
+        out["x_imp"], out["y_imp"] = float(imp[0]), float(imp[1])
         out["status"] = status
         out["note"] = why
         return out
 
-    out["ref_line"] = ref["line"].to_dict()
-    out["ref_seg"] = ref.get("seg")
-    out["rms_r"] = ref["rms"]
-    out["n_r"] = ref["n"]
-    out["theta_r"] = float(ref["theta_r"])
+    ref_line = ref["line"]
+    theta_r = float(ref["theta_r"])
+
+    if _prefer_swap(theta_i, theta_r, prior):
+        inc_line, ref_line = ref_line, inc_line
+        theta_i, theta_r = theta_r, theta_i
+        inc_rms, ref_rms = ref["rms"], inc_rms
+        inc_n, ref_n = ref["n"], inc_n
+        imp = inc_line.intersect(scene.base)
+        out["swapped"] = True
+    else:
+        ref_rms, ref_n = ref["rms"], ref["n"]
+
+    out["inc_line"] = inc_line.to_dict()
+    out["rms_i"] = inc_rms
+    out["n_i"] = inc_n
+    out["theta_i"] = theta_i
+    out["x_imp"], out["y_imp"] = float(imp[0]), float(imp[1])
+    out["ref_line"] = ref_line.to_dict()
+    out["rms_r"] = ref_rms
+    out["n_r"] = ref_n
+    out["theta_r"] = theta_r
     out["ref_source"] = ref.get("source")
-    out["angle_between"] = float(geom.angle_line_to_line(inc["line"],
-                                                         ref["line"]))
+    out["ref_seg"] = None if out.get("swapped") else ref.get("seg")
+    out["angle_between"] = float(geom.angle_line_to_line(inc_line, ref_line))
 
     ok, why = sanity(scene, out)
     if not ok:

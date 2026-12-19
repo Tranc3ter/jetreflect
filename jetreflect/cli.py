@@ -128,7 +128,9 @@ def cmd_measure(args):
             print("  %-22s frames %s" % (g["label"], frames))
         pipeline.measure_group(root, g, cfg, stride=args.stride,
                                workers=args.workers, force=args.force,
-                               out_name=args.out, frames=frames)
+                               out_name=args.out, frames=frames,
+                               label=getattr(args, "label", False),
+                               label_frame=getattr(args, "label_frame", None))
     if args.review:
         pipeline.make_review(root, todo, cfg, out_name=args.out)
     return 0
@@ -170,7 +172,9 @@ def cmd_all(args):
         return 1
     for g in groups:
         pipeline.measure_group(root, g, cfg, stride=args.stride,
-                               workers=args.workers, force=args.force)
+                               workers=args.workers, force=args.force,
+                               label=getattr(args, "label", False),
+                               label_frame=getattr(args, "label_frame", None))
     if not args.no_review:
         pipeline.review(root, groups, cfg)
     pipeline.write_summary(root, None, cfg)
@@ -275,6 +279,10 @@ def build_parser():
                    help="parallel threads (default 1; 2-4 may help a little)")
     p.add_argument("--force", action="store_true",
                    help="re-measure even if result.json already exists")
+    p.add_argument("--label", action="store_true",
+                   help="ask once per group which axis is the incoming jet")
+    p.add_argument("--label-frame", type=int, default=None,
+                   help="frame used for the --label question (default: middle)")
 
     p = sub.add_parser("review", help="show QC montages and sign them off")
     p.add_argument("root")
@@ -296,6 +304,9 @@ def build_parser():
     p.add_argument("--force", action="store_true")
     p.add_argument("--no-review", action="store_true",
                    help="skip the interactive QC sign-off")
+    p.add_argument("--label", action="store_true",
+                   help="ask once per group which axis is the incoming jet")
+    p.add_argument("--label-frame", type=int, default=None)
 
     p = sub.add_parser("calibrate", help="px/mm from one image and a known length")
     p.add_argument("root")
