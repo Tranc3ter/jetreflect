@@ -164,6 +164,13 @@ python scripts/01_mark_baseline.py "<根目录>" --group 2.5
     "theta_i": 53.35, "theta_r": 71.03, "picked": "B",
     "operator": "31702", "at": "2026-12-19T16:24:10+08:00"
   }
+  "diameter_source": "manual",
+
+  "jet_label": {                        // 02 --label 写入：哪条轴是入射
+    "schema": "jetreflect/label-1", "frame": 1000,
+    "theta_i": 53.35, "theta_r": 71.03, "picked": "B",
+    "operator": "31702", "at": "2026-12-19T16:24:10+08:00"
+  }
 }
 ```
 
