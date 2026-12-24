@@ -12,6 +12,11 @@ import numpy as np
 
 IMAGE_EXT = (".tif", ".tiff", ".bmp", ".png", ".jpg", ".jpeg")
 
+try:                                                   # noqa: E402
+    import tifffile as _tifffile
+except Exception:                                      # noqa: BLE001
+    _tifffile = None
+
 try:  # silence the harmless TIFF private-tag warnings (0x7900)
     try:
         import cv2.utils.logging as _cvl
@@ -23,9 +28,26 @@ except Exception:                                       # noqa: BLE001
 
 
 def imread(path):
-    """Read an image with a path containing any Unicode characters."""
-    buf = np.fromfile(path, dtype=np.uint8)
-    img = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
+    """Read an image with a path containing any Unicode characters.
+
+    TIFF 优先用 tifffile（更快、没有 libtiff 标签警告），失败再退回 cv2。
+    """
+    img = None
+    if _tifffile is not None and str(path).lower().endswith((".tif", ".tiff")):
+        try:
+            img = _tifffile.imread(path)
+        except Exception:                               # noqa: BLE001
+            img = None
+        if img is not None and img.ndim == 3:
+            if img.shape[2] == 4:
+                img = cv2.cvtColor(img, cv2.COLOR_RGBA2GRAY)
+            elif img.shape[2] == 3:
+                img = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+            else:
+                img = img[..., 0]
+    if img is None:
+        buf = np.fromfile(path, dtype=np.uint8)
+        img = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
     if img is None:
         raise IOError("cannot read image: %s" % path)
     if img.ndim == 3:

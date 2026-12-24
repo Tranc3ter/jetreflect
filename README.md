@@ -488,7 +488,7 @@ python scripts/12_overlay_video.py "<组目录>" [--out overlay.mp4] \
 ```bash
 python scripts/13_measure_slip.py "<根目录或组目录>" \
     [--group a,b] [--frames 0,39] [--random 5] [--seed 0] \
-    [--out slip_length] [--review] [--force]
+    [--out slip_length] [--review] [--force] [--workers N]
 ```
 
 **定义**（两个起点都算）：
@@ -510,6 +510,9 @@ python scripts/13_measure_slip.py "<根目录或组目录>" \
 
 * 基线用每组 `baseline.json`；`px_per_mm` 取 `diameter_px_per_mm` 或 config；
 * 方向取入射射流在板面上的投影；冲击点优先用 `jet_angle/result.json` 的；
+* **速度**：有 02 结果时直接用它的 `inc_line`/冲击点，不再每帧重追入射（约 49 → 13 ms/帧）；
+  逐行扫描合并成一遍；`--workers N` 用多进程池（默认自动、最多 8；不可用则自动退回单进程）；
+  运行时会显示进度条（帧数 / 百分比 / 帧率 / ETA；输出被重定向时每 40 帧打印一次）；
 * `--review` 输出每帧叠加图 `f<帧号>.png`；
 * 产出：`<组>/<out>/result.json`、`per_frame.csv`
   （`slip_px / slip_mm / slip_c_px / slip_c_mm / contact_up_px / u_end / bare_px / dir / source / why`）、叠加图。

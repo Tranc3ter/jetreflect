@@ -13,7 +13,7 @@
 import cv2
 import numpy as np
 
-from . import v2
+from . import geom, v2
 from .io_utils import imread
 
 DEFAULT = {
@@ -51,9 +51,8 @@ def _impact(scene, img, row=None):
     return None if imp is None else np.asarray(imp, float)
 
 
-def _thickness(V, xs, vs, y, thr):
+def _thickness_vals(vals, vs, thr):
     """从板面向外连续暗区的厚度（px）；没有液体返回 0。"""
-    vals = V.img[y, xs].astype(np.float32)
     dark = vals < thr
     if not dark.any():
         return 0.0
@@ -71,16 +70,16 @@ def _thickness(V, xs, vs, y, thr):
     return float(vs[last])
 
 
-def _detach_gap(V, xs, vs, y, bg, p):
-    """射流（亮核夹在两暗边之间，与 v2._bright_axis 同一判据）与板面之间亮隙宽。
+def _thickness(V, xs, vs, y, thr):
+    """从板面向外连续暗区的厚度（px）；没有液体返回 0。"""
+    return _thickness_vals(V.img[y, xs].astype(np.float32), vs, thr)
 
-    返回亮隙宽度（px）；该行识别不到"暗边—亮核—暗边"的射流时返回 None。
-    """
+
+def _detach_gap_vals(vals, vs, bg, p):
     thr = bg - float(p["cmin"])
     wmin = float(p.get("bright_min_width", 2.0))
     wmax = float(p.get("bright_max_width", 26.0))
     cmin_core = float(p.get("bright_contrast", 12.0))
-    vals = V.img[y, xs].astype(np.float32)
     idx = np.nonzero(vals < thr)[0]
     if idx.size == 0:
         return None
@@ -109,6 +108,11 @@ def _detach_gap(V, xs, vs, y, bg, p):
     return float(vs[in0])                  # 从板面算起
 
 
+def _detach_gap(V, xs, vs, y, bg, p):
+    """射流（亮核夹在两暗边之间，与 v2._bright_axis 同一判据）与板面之间亮隙宽。"""
+    return _detach_gap_vals(V.img[y, xs].astype(np.float32), vs, bg, p)
+
+
 def _inside(V, x0, y, w, h):
     p = V.minv[:, :2].dot([x0, y]) + V.minv[:, 2]
     return -0.5 <= p[0] <= w - 0.5 and -0.5 <= p[1] <= h - 0.5
@@ -125,7 +129,25 @@ def measure(scene, path, frame=None, row=None, params=None, px_per_mm=None):
     except Exception as e:                                # noqa: BLE001
         out["why"] = "read: %s" % e
         return out
-    imp = _impact(scene, img, row)
+    # 冲击点 / 入射轴：优先用 02 的结果，没有才追入射（只追一次）
+    inc_line = None
+    if row and row.get("inc_line"):
+        try:
+            inc_line = geom.Line.from_dict(row["inc_line"])
+        except Exception:                               # noqa: BLE001
+            inc_line = None
+    imp = None
+    if row and row.get("x_imp") is not None and row.get("y_imp") is not None:
+        imp = np.array([row["x_imp"], row["y_imp"]], float)
+    if imp is None or inc_line is None:
+        inc, _why = v2._incident(scene, img)
+        if inc is not None:
+            if inc_line is None:
+                inc_line = inc["line"]
+            if imp is None:
+                p_imp = inc["line"].intersect(scene.base)
+                if p_imp is not None:
+                    imp = np.asarray(p_imp, float)
     if imp is None:
         out["why"] = "no impact"
         return out
@@ -144,30 +166,41 @@ def measure(scene, path, frame=None, row=None, params=None, px_per_mm=None):
     vs, xs = vs[ok], xs[ok]
     hv = V.img.shape[0]
 
-    # 上下游：取入射射流方向（往下的射流）在板面上的投影
+    # 上下游方向：用入射轴在板面上的投影
+    p2 = scene.params
     d = 1.0
-    inc, _why = v2._incident(scene, img)
-    if inc is not None:
-        dv = V.m[:2, :2].dot(inc["line"].d)
+    if inc_line is not None:
+        dv = V.m[:2, :2].dot(inc_line.d)
         if abs(dv[1]) > 1e-6:
             d = 1.0 if dv[1] > 0 else -1.0
         elif abs(dv[0]) > 1e-6:
             d = 1.0 if dv[0] > 0 else -1.0
     out["dir"] = d
 
-    # 裸板厚度：先看上游（远离射流）的行，样本不够就用整段的低分位
-    us, hs = [], []
+    # 脱离判据用的取窗（与 02 相同 ref_v）
+    vv0, vv1 = p2.get("ref_v", (3.0, 140.0))
+    vd = np.arange(float(vv0), float(vv1) + 0.01, 1.0)
+    xd = np.round(x0 + sgn * vd).astype(int)
+    okd = (xd >= 0) & (xd < V.size[0])
+    vd, xd = vd[okd], xd[okd]
+
+    # 一次扫描同时算厚度 h(u) 和脱离亮隙
+    us, hs, gps = [], [], []
     for du in range(0, int(prm["max_run"]) + 1):
         yy = int(round(y_imp + d * du))
         if yy < 2 or yy >= hv - 2 or not _inside(V, x0, yy, w0, h0):
             break
         us.append(float(du))
-        hs.append(_thickness(V, xs, vs, yy, thr))
+        rowv = V.img[yy]
+        hs.append(_thickness_vals(rowv[xs].astype(np.float32), vs, thr))
+        gps.append(_detach_gap_vals(rowv[xd].astype(np.float32), vd, bg, p2))
     if len(us) < 5:
         out["why"] = "plate too short in view"
         return out
-    hs = np.asarray(hs, np.float32)
     us = np.asarray(us, np.float32)
+    hs = np.asarray(hs, np.float32)
+
+    # 裸板厚度（上游远离射流的行）
     bare = []
     for du in range(30, 140, 9):
         yy = int(round(y_imp - d * du))
@@ -179,58 +212,51 @@ def measure(scene, path, frame=None, row=None, params=None, px_per_mm=None):
         bare_px = float(np.percentile(hs, 10))
     bare_px = max(0.0, bare_px)
     out["bare_px"] = bare_px
-    k = max(1, int(prm["smooth"]))
-    if k > 2 and hs.size >= k:
-        pad = np.pad(hs, (k // 2, k // 2), mode="edge")
-        sm = np.array([np.median(pad[i:i + k]) for i in range(hs.size)])
-    else:
-        sm = hs
-    # 阈值用相对量：取液膜最厚处与裸板的中点，末段薄到一半以下就算结束
-    peak = float(np.max(sm[:min(80, sm.size)])) if sm.size else 0.0
-    thr_alive = bare_px + max(float(prm["thick_margin"]),
-                              0.5 * (peak - bare_px))
-    out["thr_px"] = thr_alive
-    alive = sm > thr_alive
-    gap = int(prm["gap_rows"])
-    end_i, last_ok = None, None
-    for i in range(alive.size):
-        if alive[i]:
-            last_ok = i
-            end_i = i
-        elif last_ok is not None and i - last_ok > gap:
-            break
-    if end_i is None:
-        out["why"] = "no film above bare plate"
-        return out
-    # 扫描是被图像边缘截断、而液膜还在 → 量不到完整长度
-    if len(us) <= int(prm["max_run"]) and end_i >= alive.size - max(2, gap):
-        out["why"] = "film reaches frame edge"
-        return out
-    u_end = float(us[end_i])
-    out["source"] = "film"
 
-    # 主判据：射流脱离板面。判据与 02 的出流检测一致（暗边—亮核—暗边，取窗 ref_v）
-    p2 = scene.params
-    vv0, vv1 = p2.get("ref_v", (3.0, 140.0))
-    vd = np.arange(float(vv0), float(vv1) + 0.01, 1.0)
-    xd = np.round(x0 + sgn * vd).astype(int)
-    okd = (xd >= 0) & (xd < V.size[0])
-    vd, xd = vd[okd], xd[okd]
+    # 主判据：射流脱离板面（与 02 的出流检测一致）
     gmin = float(prm.get("gap_min", 8.0))
     gspan = int(prm.get("gap_run", 10))
     run, u_det = 0, None
-    for i, du in enumerate(us):
-        yy = int(round(y_imp + d * float(du)))
-        gp = _detach_gap(V, xd, vd, yy, bg, p2)
+    for i, gp in enumerate(gps):
         if gp is not None and gp >= gmin:
             run += 1
             if run >= gspan and u_det is None:
                 u_det = float(us[max(0, i - gspan + 1)])
         else:
             run = 0
+
     if u_det is not None:
         u_end = u_det
         out["source"] = "detach"
+    else:
+        # 兜底：贴板液膜厚度法
+        k = max(1, int(prm["smooth"]))
+        if k > 2 and hs.size >= k:
+            pad = np.pad(hs, (k // 2, k // 2), mode="edge")
+            sm = np.array([np.median(pad[i:i + k]) for i in range(hs.size)])
+        else:
+            sm = hs
+        peak = float(np.max(sm[:min(80, sm.size)])) if sm.size else 0.0
+        thr_alive = bare_px + max(float(prm["thick_margin"]),
+                                  0.5 * (peak - bare_px))
+        out["thr_px"] = thr_alive
+        alive = sm > thr_alive
+        gap = int(prm["gap_rows"])
+        end_i, last_ok = None, None
+        for i in range(alive.size):
+            if alive[i]:
+                last_ok = i
+                end_i = i
+            elif last_ok is not None and i - last_ok > gap:
+                break
+        if end_i is None:
+            out["why"] = "no film above bare plate"
+            return out
+        if len(us) <= int(prm["max_run"]) and end_i >= alive.size - max(2, gap):
+            out["why"] = "film reaches frame edge"
+            return out
+        u_end = float(us[end_i])
+        out["source"] = "film"
     out["u_end"] = u_end
     out["slip_px"] = u_end
     scale = float(px_per_mm or 0.0)

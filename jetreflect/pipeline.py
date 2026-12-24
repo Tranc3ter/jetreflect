@@ -19,6 +19,8 @@ import datetime
 import json
 import math
 import os
+import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -247,6 +249,52 @@ def _run_v2(scene, path, idx, prior=None):
         return row
 
 
+class _Bar(object):
+    """终端进度条（\\r 覆盖同一行；非 tty 时每 40 帧打印一次）。"""
+
+    def __init__(self, label, total, width=26, interval=0.12):
+        self.label = label[:18]
+        self.total = max(1, int(total))
+        self.width = int(width)
+        self.interval = float(interval)
+        self.t0 = time.time()
+        self._last = -1e9
+        self._last_done = -1
+        self.tty = bool(getattr(sys.stdout, "isatty", lambda: False)())
+
+    def update(self, done):
+        now = time.time()
+        if not self.tty:
+            if done % 40 and done < self.total:
+                return
+        elif now - self._last < self.interval and done < self.total:
+            return
+        self._last = now
+        self._last_done = int(done)
+        elapsed = now - self.t0
+        rate = done / elapsed if elapsed > 1e-6 else 0.0
+        eta = (self.total - done) / rate if rate > 1e-9 else 0.0
+        frac = min(1.0, done / float(self.total))
+        if self.tty:
+            fill = int(round(frac * self.width))
+            bar = "#" * fill + "-" * (self.width - fill)
+            text = ("  %-18s [%s] %4d/%d %5.1f%% %5.1f f/s ETA %02d:%02d"
+                    % (self.label, bar, done, self.total, 100.0 * frac,
+                       rate, int(eta) // 60, int(eta) % 60))
+            sys.stdout.write("\r" + text)
+        else:
+            text = ("    %s %d/%d" % (self.label, done, self.total))
+            sys.stdout.write(text + "\n")
+        sys.stdout.flush()
+
+    def finish(self):
+        if self._last_done != self.total:
+            self.update(self.total)
+        elif self.tty:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+
+
 def measure_group(root, group, cfg, stride=1, workers=None, force=False,
                   verbose=True, out_name=OUT_NAME, frames=None,
                   label=None, label_frame=None):
@@ -298,6 +346,7 @@ def measure_group(root, group, cfg, stride=1, workers=None, force=False,
     if workers is None:
         workers = 1
     runner = _run_one if engine == "legacy" else _run_v2
+    bar = _Bar(group["label"], len(jobs)) if verbose else None
     if workers <= 1 or len(jobs) <= 2:
         for n, (path, i) in enumerate(jobs):
             row = (runner(ctx, path, i) if engine == "legacy"
@@ -307,8 +356,8 @@ def measure_group(root, group, cfg, stride=1, workers=None, force=False,
                     and row.get("theta_i") is not None \
                     and row.get("theta_r") is not None:
                 prior = (float(row["theta_i"]), float(row["theta_r"]))
-            if verbose and (n + 1) % 40 == 0:
-                print("    %s %d/%d" % (group["label"], n + 1, len(jobs)))
+            if bar:
+                bar.update(n + 1)
     else:
         with ThreadPoolExecutor(max_workers=workers) as ex:
             if engine == "legacy":
@@ -319,8 +368,10 @@ def measure_group(root, group, cfg, stride=1, workers=None, force=False,
                         for path, i in jobs]
             for n, f in enumerate(futs):
                 rows.append(f.result())
-                if verbose and (n + 1) % 40 == 0:
-                    print("    %s %d/%d" % (group["label"], n + 1, len(jobs)))
+                if bar:
+                    bar.update(n + 1)
+    if bar:
+        bar.finish()
     return _write_group_outputs(root, group, cfg, ctx, rows, od,
                                 frames_expected=len(idx))
 

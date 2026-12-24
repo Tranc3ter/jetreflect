@@ -12,6 +12,7 @@ import json
 import os
 import random
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -38,8 +39,63 @@ def _rows_from_angles(group, out_name="jet_angle"):
     return rows
 
 
+class _Progress(object):
+    """终端进度条（\\r 覆盖同一行）。"""
+
+    def __init__(self, total, label="", width=26, interval=0.12):
+        self.total = max(1, int(total))
+        self.label = label[:18]
+        self.width = int(width)
+        self.interval = float(interval)
+        self.t0 = time.time()
+        self._last = -1e9
+        self.stream = sys.stdout
+        self.tty = bool(getattr(sys.stdout, "isatty", lambda: False)())
+        self._last_done = -1
+
+    def _fmt(self, done, elapsed):
+        rate = done / elapsed if elapsed > 1e-6 else 0.0
+        eta = (self.total - done) / rate if rate > 1e-9 else 0.0
+        frac = min(1.0, done / float(self.total))
+        if self.tty:
+            fill = int(round(frac * self.width))
+            bar = "#" * fill + "-" * (self.width - fill)
+            return ("  %-18s [%s] %4d/%d %5.1f%% %5.1f f/s ETA %02d:%02d"
+                    % (self.label, bar, done, self.total, 100.0 * frac,
+                       rate, int(eta) // 60, int(eta) % 60))
+        return ("  %-18s %4d/%d %5.1f%% %5.1f f/s ETA %02d:%02d"
+                % (self.label, done, self.total, 100.0 * frac,
+                   rate, int(eta) // 60, int(eta) % 60))
+
+    def update(self, done, force=False):
+        now = time.time()
+        if not force and now - self._last < self.interval and done < self.total:
+            return
+        self._last = now
+        self._last_done = int(done)
+        text = self._fmt(done, now - self.t0)
+        if self.tty:
+            self.stream.write("\r" + text)
+        else:
+            self.stream.write(text + "\n")
+        self.stream.flush()
+
+    def finish(self):
+        if self._last_done != self.total:
+            self.update(self.total, force=True)
+        elif self.tty:
+            self.stream.write("\n")
+            self.stream.flush()
+
+
+def _measure_one(scene, path, frame, row, params, ppm):
+    """进程池里跑的：一帧滑移长度（顶层函数，Windows spawn 需要可 pickle）。"""
+    return slip.measure(scene, path, frame=frame, row=row,
+                        params=params, px_per_mm=ppm)
+
+
 def run(root, group, cfg, frames=None, n_random=None, out_name="slip_length",
-        review=False, force=False, seed=0, verbose=True):
+        review=False, force=False, seed=0, verbose=True, workers=None):
     scene, why = pipeline.build_scene(group, cfg)
     if scene is None:
         print("  [fail] %-22s %s" % (group["label"], why))
@@ -65,17 +121,46 @@ def run(root, group, cfg, frames=None, n_random=None, out_name="slip_length",
 
     ppm = _px_per_mm(group["dir"], cfg)
     aref = _rows_from_angles(group)
-    rows = []
-    for i in idx:
-        arow = aref.get(i)
-        res = slip.measure(scene, images[i], frame=i, row=arow,
-                           params=cfg.get("slip") or None, px_per_mm=ppm)
-        res["file"] = os.path.basename(images[i])
-        rows.append(res)
+    slip_cfg = cfg.get("slip") or None
+
+    ws = int(workers or 0)
+    if ws <= 0:
+        ws = max(1, min(8, os.cpu_count() or 4))
+    total = len(idx)
+    prog = _Progress(total, group["label"]) if verbose else None
+    rows = None
+    if ws > 1 and total > 8:
+        try:
+            from concurrent.futures import ProcessPoolExecutor, as_completed
+            with ProcessPoolExecutor(max_workers=ws) as ex:
+                fut = {}
+                for k, i in enumerate(idx):
+                    fut[ex.submit(_measure_one, scene, images[i], i,
+                                  aref.get(i), slip_cfg, ppm)] = k
+                rows = [None] * total
+                done = 0
+                for f in as_completed(fut):
+                    rows[fut[f]] = f.result()
+                    done += 1
+                    if prog:
+                        prog.update(done)
+        except Exception:                              # noqa: BLE001
+            rows = None
+    if rows is None:
+        rows = []
+        for k, i in enumerate(idx):
+            rows.append(_measure_one(scene, images[i], i, aref.get(i),
+                                     slip_cfg, ppm))
+            if prog:
+                prog.update(k + 1)
+    if prog:
+        prog.finish()
+    for r, i in zip(rows, idx):
+        r["file"] = os.path.basename(images[i])
         if review:
             try:
                 img = imread(images[i])
-                vis = slip.draw(img, scene, res, group=group["label"], frame=i)
+                vis = slip.draw(img, scene, r, group=group["label"], frame=i)
                 cv2.imwrite(os.path.join(od, "f%05d.png" % i), vis)
             except Exception:
                 pass
@@ -113,6 +198,8 @@ def main(argv=None):
     ap.add_argument("--out", default="slip_length")
     ap.add_argument("--review", action="store_true")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--workers", type=int, default=0,
+                    help="并行进程数（默认 0=自动，用 CPU 核数；1=单进程）")
     args = ap.parse_args(argv)
     root = os.path.abspath(args.root)
     cfg = pipeline.load_config(root)
@@ -134,7 +221,8 @@ def main(argv=None):
     frames = [int(s) for s in args.frames.split(",")] if args.frames else None
     for g in groups:
         run(root, g, cfg, frames=frames, n_random=args.random, out_name=args.out,
-            review=args.review, force=args.force, seed=args.seed)
+            review=args.review, force=args.force, seed=args.seed,
+            workers=args.workers)
     return 0
 
 
