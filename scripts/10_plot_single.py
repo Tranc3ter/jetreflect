@@ -117,8 +117,9 @@ def main(argv=None):
         coeff, r2 = fit_curve(rows, order)
     fit_name = {"linear": "一次", "quadratic": "二次", "cubic": "三次"}
 
-    # 两张图共用：角度两轴统一取 20–80°，画布保持原来的横版比例
+    # 两张图共用：θi 轴 20–80°，θr 轴 20–90°
     xlo, xhi = 20.0, 80.0
+    ylo, yhi = 20.0, 90.0
     FIG_SIZE = (7.4, 4.6)
 
     # ---------------- 单张 1：θr–θi（两轴都取同一角度范围，不做等比例） ----------------
@@ -134,7 +135,7 @@ def main(argv=None):
     style(ax)
 
     ax.set_xlim(xlo, xhi)
-    ax.set_ylim(xlo, xhi)                  # 角度两轴都取同一范围（20–80）
+    ax.set_ylim(ylo, yhi)                  # θi 20–80，θr 20–90
     ax.xaxis.set_major_locator(MultipleLocator(10))
     ax.yaxis.set_major_locator(MultipleLocator(10))
     ax.xaxis.set_minor_locator(MultipleLocator(5))
@@ -145,13 +146,14 @@ def main(argv=None):
             ha="left", va="bottom")
     # 超出上限的点：在顶边画三角标记并标数值（不剪掉信息）
     for xi, yi in zip(x, tr):
-        if yi > xhi:
-            ax.plot([xi], [xhi - 0.9], marker="^", ms=7, mfc="white",
+        if yi > yhi:
+            ax.plot([xi], [yhi - 0.9], marker="^", ms=7, mfc="white",
                     mec=GREY, mew=1.2, ls="none", zorder=5)
-            ax.annotate("%.1f" % yi, xy=(xi, xhi - 0.9), xytext=(9, 0),
+            ax.annotate("%.1f" % yi, xy=(xi, yhi - 0.9), xytext=(9, 0),
                         textcoords="offset points", fontsize=8, color=GREY,
                         va="center", ha="left")
-    ax.legend(fontsize=9, frameon=False, loc="upper left")
+    ax.legend(fontsize=9, frameon=False, loc="lower left",
+              bbox_to_anchor=(0.0, 1.01), borderaxespad=0.0)
     fig.tight_layout()
     p1 = os.path.join(outdir, FIG_TR)
     fig.savefig(p1, facecolor="white")

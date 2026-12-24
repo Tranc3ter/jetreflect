@@ -80,8 +80,9 @@ def run(root, group, cfg, frames=None, n_random=None, out_name="slip_length",
             except Exception:
                 pass
     cols = ["frame", "file", "status", "slip_px", "slip_mm", "slip_c_px",
-            "slip_c_mm", "contact_up_px", "u_end", "bare_px", "dir",
-            "source", "x_imp", "y_imp", "why"]
+            "slip_c_mm", "contact_up_px", "u_start_px", "u_start_mm",
+            "u_end", "u_end_px", "u_end_mm", "bare_px", "dir", "source",
+            "x_imp", "y_imp", "why"]
     with open(os.path.join(od, "per_frame.csv"), "w", newline="",
               encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")

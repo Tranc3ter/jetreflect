@@ -68,6 +68,7 @@ pip install -r requirements.txt        # numpy scipy opencv-python matplotlib
 | 12 | `12_overlay_video.py` | 逐帧叠加视频（`--overlay jet/slip/both/none`） | 否 | `overlay.mp4` |
 | 13 | `13_measure_slip.py` | 滑移长度（液膜沿板面长度）测量 | 否 | `<组>/slip_length/*` |
 | 14 | `14_slip_report.py` | 滑移长度审核 + 汇总 | 否 | `slip_montage.png`、`slip_summary.*` |
+| 15 | `15_rename_all.py` | 把各组文件夹改名为 `入射角_反射角_速度_备注` | 否 | 改名 + 同步各 json/csv 的 group |
 
 * **1–4 是主链**：标线 → 测量 → 签核（顺带出表） → 出图。
   最小可用流程就是 **1 → 2 → 3 → 4**。
@@ -405,7 +406,7 @@ python scripts/10_plot_single.py "<根目录>" [--out 目录] [--fit none|quadra
 两张独立的 PNG（默认不画拟合，`--fit` 才加），**同画布尺寸（7.4×4.6 in）、同横轴范围（20–80°）**：
 
 * `fig_single_theta_r.png`：θr vs θi，误差棒＝组内逐帧标准差；
-  **两轴都取同一角度范围（20–80°）、都用 10° 主刻度 / 5° 副刻度**，
+  **θi 轴 20–80°、θr 轴 20–90°**，都用 10° 主刻度 / 5° 副刻度，
   并画 `θr = θi`（镜面反射）虚线作参考。不作等比例（横纵一格在纸面上不等长，但都是 10°）。
 * `fig_single_rho.png`：ρ vs θi，横轴同样 20–80°、10° 主刻度；纵轴为 ρ（约 0.7–6.5，1.0 一格），
   含 ρ=1（镜面反射）虚线。
@@ -429,8 +430,8 @@ python scripts/11_plot_velocity.py "<根目录>" [--out 目录]
 
 产出：`fig_velocity_panels.png`（双联）、`fig_velocity_theta_r.png`、`fig_velocity_rho.png`。
 
-θr 面板的**角度轴固定 20–80°、10° 主刻度**（与 `10_plot_single.py` 的 θr–θi 图一致）；
-超出 80° 的点（如 0.9 m/s 的 82.6°）在顶边画白色三角并标数值，不会静默剪掉。
+θr 面板的**角度轴固定 20–90°、10° 主刻度**（与 `10_plot_single.py` 的 θr 轴一致）；
+超出 90° 的点在顶边画白色三角并标数值，不会静默剪掉。
 
 ---
 
@@ -522,7 +523,36 @@ python scripts/14_slip_report.py "<根目录或组目录>" [--group a,b] [--out 
 * 读每组的 `slip_length/result.json`，把已有的 `f*.png` 拼成 `<组>/slip_length/slip_montage.png`（审核用）；
 * 写根目录 `slip_summary.csv` / `.json`：每组 `n_frames / n_ok / n_none`，
   以及两个起点的 `slip_px_mean ±std / slip_mm_mean ±std`、`slip_c_*`；
+* **每组图** `<组>/<out>/fig_slip_series.png`：左＝逐帧上流边界（接触起点）与下流边界（脱离点）
+  散点 + 虚线均值，右＝两者分布直方图（和 `fig_timeseries.png` 同一风格）；
+* **汇总图** `<根目录>/fig_slip_vs_theta_i.png`：滑移长度（冲击点起、接触起点起两条）
+  对入射角 θi，误差棒为组内 std（横轴 20–80°）；
 * `none` 不参与平均（只统计 `status == "ok"` 的帧）。
+
+---
+
+### 15. `15_rename_all.py` — 批量改组名
+
+```bash
+python scripts/15_rename_all.py "<根目录>" [--note 备注] [--notes notes.json] [--apply]
+```
+
+把根目录下每个组文件夹改成 **`入射角_反射角_射流速度_备注`**：
+角度四舍五入取整；速度写成小数、**小数点用 `-` 代替**（`2` → `2-0`，`1.5` → `1-5`，`3.5` → `3-5`），
+例如 `68_70_2-0_pillar`。
+
+* 默认 **dry-run**（只打印旧名 → 新名），加 `--apply` 才真正改名；
+* 改名前的检查（缺一项就跳过该组并说明）：
+  * 已测且有汇总：`jet_angle/result.json` 有有效帧，且 `jet_angle_summary.csv` 里有该组的
+    `theta_i_mean / theta_r_mean`；
+  * 速度已写：`baseline.json.velocity_mps`；
+  * px/mm 已标定：config 的 `px_per_mm` 或 `baseline.json.diameter_px_per_mm`；
+* 备注：`--note` 给所有组一个统一备注（如 `pillar`）；`--notes notes.json` 逐组指定
+  （JSON 对象：`{"旧组名": "备注"}`，优先于 `--note`）；
+* 取整后重名会直接报错并列出冲突组，要求用 `--notes` 区分；
+* 改名后同步：各 `baseline.json` / `jet_angle/result.json` / `slip_length/result.json` /
+  `jet_physics.json` 的 `group` 字段；根目录 `jet_angle_summary.csv/json`、
+  `slip_summary.csv/json` 的 `group`；`sample/<旧组>_overlay.png` 文件名。
 
 ---
 

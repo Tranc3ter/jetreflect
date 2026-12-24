@@ -111,13 +111,13 @@ def draw_tr(ax, rows, fs=9):
     ax.legend(fontsize=fs, frameon=False, loc="lower right")
     style(ax)
     ax.set_xlim(rows[0]["v"] - 0.22, rows[-1]["v"] + 0.22)
-    ax.set_ylim(20.0, 80.0)                    # 角度轴统一 20–80
+    ax.set_ylim(20.0, 90.0)                    # θr 轴 20–90
     ax.yaxis.set_major_locator(MultipleLocator(10))
     for r in rows:                             # 超出上限的点画在顶边
-        if r["tr"] > 79.4:
-            ax.plot([r["v"]], [79.0], marker="^", ms=7, mfc="white",
+        if r["tr"] > 89.4:
+            ax.plot([r["v"]], [89.0], marker="^", ms=7, mfc="white",
                     mec=GREY, mew=1.2, ls="none", zorder=5)
-            ax.annotate("%.1f" % r["tr"], xy=(r["v"], 79.0), xytext=(-9, 0),
+            ax.annotate("%.1f" % r["tr"], xy=(r["v"], 89.0), xytext=(-9, 0),
                         textcoords="offset points", fontsize=8, color=GREY,
                         va="center", ha="right")
 

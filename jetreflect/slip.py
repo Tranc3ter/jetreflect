@@ -261,6 +261,10 @@ def measure(scene, path, frame=None, row=None, params=None, px_per_mm=None):
     out["p_contact"] = [float(p_c[0]), float(p_c[1])]
     out["slip_c_px"] = float(u_end + up_last)
     out["slip_c_mm"] = ((u_end + up_last) / scale) if scale > 0 else None
+    out["u_start_px"] = -float(up_last)
+    out["u_end_px"] = float(u_end)
+    out["u_start_mm"] = (-float(up_last) / scale) if scale > 0 else None
+    out["u_end_mm"] = (float(u_end) / scale) if scale > 0 else None
     out["status"] = "ok"
     return out
 

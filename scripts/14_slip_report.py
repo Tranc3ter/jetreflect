@@ -16,6 +16,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from jetreflect import slip  # noqa: E402
 from jetreflect.io_utils import read_json, write_json  # noqa: E402
 
+import matplotlib  # noqa: E402
+matplotlib.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei",
+                                          "DejaVu Sans"]
+matplotlib.rcParams["axes.unicode_minus"] = False
+
 
 def _stats(vals):
     vals = [v for v in vals if v is not None]
@@ -55,6 +60,104 @@ def _montage(od, group, cols=2, rows=2, cell=(640, 480)):
     vis = np.vstack(rows_img)
     out = os.path.join(od, "slip_montage.png")
     cv2.imwrite(out, vis)
+    return out
+
+
+def _plot_group(od, group, fr):
+    """每组：左=逐帧上/下游边界（散点+均值线），右=边界分布。"""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    matplotlib.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei",
+                                              "DejaVu Sans"]
+    matplotlib.rcParams["axes.unicode_minus"] = False
+    import numpy as np
+    ok = [r for r in fr if r.get("status") == "ok"]
+    if not ok:
+        return None
+    f = [r["frame"] for r in ok]
+    us = [r.get("u_start_mm") for r in ok]
+    ue = [r.get("u_end_mm") for r in ok]
+    keep = [i for i in range(len(ok))
+            if us[i] is not None and ue[i] is not None]
+    if not keep:
+        return None
+    f = [f[i] for i in keep]
+    us = np.array([us[i] for i in keep], float)
+    ue = np.array([ue[i] for i in keep], float)
+    fig, ax = plt.subplots(1, 2, figsize=(11.0, 4.2), dpi=150)
+    ax[0].plot(f, us, ".", ms=3, color="#1f77b4", label="上流边界（接触起点）")
+    ax[0].plot(f, ue, ".", ms=3, color="#d62728", label="下流边界（脱离点）")
+    ax[0].axhline(us.mean(), ls="--", lw=1, color="#1f77b4")
+    ax[0].axhline(ue.mean(), ls="--", lw=1, color="#d62728")
+    ax[0].set_xlabel("帧号")
+    ax[0].set_ylabel("沿板距离 (mm)")
+    ax[0].set_title("%s：逐帧滑移边界" % group)
+    ax[0].grid(alpha=0.3)
+    ax[0].legend(fontsize=8)
+    ax[1].hist(us, bins=30, alpha=0.6, color="#1f77b4", label="上流边界")
+    ax[1].hist(ue, bins=30, alpha=0.6, color="#d62728", label="下流边界")
+    ax[1].set_xlabel("沿板距离 (mm)")
+    ax[1].set_ylabel("帧数")
+    ax[1].set_title("边界分布")
+    ax[1].grid(alpha=0.3)
+    ax[1].legend(fontsize=8)
+    fig.tight_layout()
+    out = os.path.join(od, "fig_slip_series.png")
+    fig.savefig(out, facecolor="white")
+    plt.close(fig)
+    return out
+
+
+def _theta_by_group(root):
+    """每组入射角（来自 jet_angle_summary.csv）。"""
+    path = os.path.join(root, "jet_angle_summary.csv")
+    out = {}
+    if not os.path.exists(path):
+        return out
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        for r in csv.DictReader(f):
+            try:
+                out[r["group"]] = float(r["theta_i_mean"])
+            except (KeyError, TypeError, ValueError):
+                continue
+    return out
+
+
+def _plot_summary(root, rows, theta):
+    """汇总图：滑移长度（冲击点起 / 接触起点起）~ 入射角。"""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    pairs = []
+    for r in rows:
+        ti = theta.get(r["group"])
+        if ti is None:
+            continue
+        pairs.append((ti, r))
+    if not pairs:
+        return None
+    pairs.sort(key=lambda p: p[0])
+    x = [p[0] for p in pairs]
+    m1 = [p[1]["slip_mm_mean"] for p in pairs]
+    s1 = [p[1]["slip_mm_std"] or 0.0 for p in pairs]
+    m2 = [p[1]["slip_c_mm_mean"] for p in pairs]
+    s2 = [p[1]["slip_c_mm_std"] or 0.0 for p in pairs]
+    fig, ax = plt.subplots(figsize=(7.4, 4.6), dpi=220)
+    ax.errorbar(x, m1, yerr=s1, fmt="o", ms=6, capsize=3.5, lw=1.2,
+                color="#d62728", label="冲击点起")
+    ax.errorbar(x, m2, yerr=s2, fmt="s", ms=6, capsize=3.5, lw=1.2,
+                color="#9467bd", label="接触起点起")
+    ax.set_xlabel("入射角 θi (deg)", fontsize=11)
+    ax.set_ylabel("滑移长度 (mm)", fontsize=11)
+    ax.set_title("滑移长度 ~ 入射角")
+    ax.set_xlim(20, 80)
+    ax.grid(alpha=0.3)
+    ax.legend(fontsize=9, frameon=False)
+    fig.tight_layout()
+    out = os.path.join(root, "fig_slip_vs_theta_i.png")
+    fig.savefig(out, facecolor="white")
+    plt.close(fig)
     return out
 
 
@@ -109,6 +212,7 @@ def main(argv=None):
         })
         if args.out and os.path.isdir(od):
             _montage(od, g)
+            _plot_group(od, g, fr)
     if not rows:
         print("no slip results under %s" % root)
         return 1
@@ -136,6 +240,8 @@ def main(argv=None):
             "%.3f" % r["slip_c_mm_mean"] if r.get("slip_c_mm_mean") is not None else "-",
             "%.3f" % r["slip_c_mm_std"] if r.get("slip_c_mm_std") is not None else "-"))
     print("summary ->", csv_p)
+    _plot_summary(root, rows, _theta_by_group(root))
+    print("figure ->", os.path.join(root, "fig_slip_vs_theta_i.png"))
     return 0
 
 
