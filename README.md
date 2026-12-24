@@ -65,13 +65,15 @@ pip install -r requirements.txt        # numpy scipy opencv-python matplotlib
 | 9 | `09_plot_rho.py` | θr / ρ / dθr/dθi ~ θi | 否 | `fig_rho_vs_theta_i.png` 等 |
 | 10 | `10_plot_single.py` | θr–θi、ρ–θi 单张图 | 否 | `fig_single_*.png` |
 | 11 | `11_plot_velocity.py` | θr / ρ ~ V | 否 | `fig_velocity_*.png` |
-| 12 | `12_overlay_video.py` | 逐帧叠加视频 | 否 | `overlay.mp4` |
+| 12 | `12_overlay_video.py` | 逐帧叠加视频（`--overlay jet/slip/both/none`） | 否 | `overlay.mp4` |
+| 13 | `13_measure_slip.py` | 滑移长度（液膜沿板面长度）测量 | 否 | `<组>/slip_length/*` |
+| 14 | `14_slip_report.py` | 滑移长度审核 + 汇总 | 否 | `slip_montage.png`、`slip_summary.*` |
 
 * **1–4 是主链**：标线 → 测量 → 签核（顺带出表） → 出图。
   最小可用流程就是 **1 → 2 → 3 → 4**。
 * **5/6/7 是“登记类”输入**，顺序随意，但都要在 8 之前做：
   px/mm、初始直径、射流速度。
-* **9–12 是“出图/出片”类**，可以任意顺序、任意重复跑。
+* **9–14 是“出图/出片/附加量”类**，可以任意顺序、任意重复跑。
 * 要 We/Re：**1 → 2 → 3 →（5、6、7）→ 8**。
 
 ```bash
@@ -91,7 +93,9 @@ python scripts/08_jet_physics.py "$D" --csv
 python scripts/09_plot_rho.py "$D"
 python scripts/10_plot_single.py "$D"
 python scripts/11_plot_velocity.py "$D"
-python scripts/12_overlay_video.py "$D\<组名>" --fps 30
+python scripts/12_overlay_video.py "$D\<组名>" --fps 30 --overlay both
+python scripts/13_measure_slip.py "$D" --random 5
+python scripts/14_slip_report.py "$D"
 ```
 
 `run_all.py` = cli 的 `all`：测量 → 签核 → 汇总 → 出图
@@ -453,7 +457,8 @@ python scripts/11_plot_velocity.py "<根目录>" [--out 目录]
 
 ```bash
 python scripts/12_overlay_video.py "<组目录>" [--out overlay.mp4] \
-    [--fps 30] [--scale 1.5] [--stride 1] [--start 0] [--end -1] [--no-panel]
+    [--fps 30] [--scale 1.5] [--stride 1] [--start 0] [--end -1] [--no-panel] \
+    [--overlay jet|slip|both|none] [--slip-dir slip_length]
 ```
 
 读 `<组>/jet_angle/result.json`（含每帧 `inc_line / ref_line / ref_seg / x_imp`），
@@ -469,42 +474,55 @@ python scripts/12_overlay_video.py "<组目录>" [--out overlay.mp4] \
 | 左下角 | 颜色图例 |
 | 左上角 | 帧号 / θi / θr / ρ / 状态（`--no-panel` 可去掉） |
 
+`--overlay` 选择叠加内容：`jet`（默认，上面的射流元素）/ `slip`（滑移长度：品红卡尺=接触起点、红卡尺=脱离点，同时显示两个长度）/ `both` / `none`（只有原始帧）。
+`--slip-dir` 指定滑移结果目录（默认 `<组>/slip_length`）。
 2001 帧、1.5×（960×720）、30 fps 约 2 分钟渲染，文件 30 MB 左右。
 编码 `mp4v`（H.264 兼容容器），PowerPoint 可直接插入播放。
 
 ---
 
 
-调参或验收时用：**不做全量**，只测你点名的帧，直接给叠加图和数值表。
+### 13. `13_measure_slip.py` — 滑移长度
 
 ```bash
-# 单组目录（如 data/test）：指定帧号
-
-# 数据集根目录：每组取中间一帧
-
-# 每组取 1/4 位置那一帧，只看名字含 M00 的组，输出到指定目录
-    --frame-ratio 0.25 --groups M00 --out preview_bright
+python scripts/13_measure_slip.py "<根目录或组目录>" \
+    [--group a,b] [--frames 0,39] [--random 5] [--seed 0] \
+    [--out slip_length] [--review] [--force]
 ```
 
-| 选项 | 默认 | 作用 |
-|---|---|---|
-| `--frames 0,1,2` | — | 显式帧号（对每个组都生效） |
-| `--frame-ratio 0.5` | 0.5 | 不给 `--frames` 时，取第 `ratio×(N-1)` 帧 |
-| `--groups a,b` | 全部 | 只跑名字含这些词的组 |
-| `--out DIR` | `<root>/preview_bright` | 输出目录 |
-| `--scale 1.6` | 1.6 | 叠加图放大倍数 |
+**定义**（两个起点都算）：
 
-产出：
+* `slip_px / slip_mm`：**冲击点** → **射流脱离板面**（沿板面距离）；
+* `slip_c_px / slip_c_mm`：**液体与板面的接触起点** → 射流脱离板面（`slipline` 更贴近“滑移长度”）；
+* `contact_up_px`：接触起点在冲击点上游多少 px。
 
+**脱离判据和 02 的出流检测是同一套**（`v2._bright_axis`）：
+
+* 把画面转到板面竖直（同一个 `View`）；
+* 每行取窗口 `ref_v = [3, 140]` 的截面（index 0 靠板面）；
+* 阈值 `bg - cmin`（默认 `bg-30`）分暗段，取**最后两段**作为射流的内、外暗边；
+* 两暗边之间的亮核必须存在：宽 2–26 px、峰值 ≥ `bg - 12`（`bright_contrast`）；
+* 射流内暗边与板面一侧液膜（若有）之间的**亮隙 ≥ 8 px、连续 ≥ 10 行**，即“射流脱离板面”；
+* 找不到就退回旧的“膜厚法”（`source=film`），再不行记 `none`。
+
+其他：
+
+* 基线用每组 `baseline.json`；`px_per_mm` 取 `diameter_px_per_mm` 或 config；
+* 方向取入射射流在板面上的投影；冲击点优先用 `jet_angle/result.json` 的；
+* `--review` 输出每帧叠加图 `f<帧号>.png`；
+* 产出：`<组>/<out>/result.json`、`per_frame.csv`
+  （`slip_px / slip_mm / slip_c_px / slip_c_mm / contact_up_px / u_end / bare_px / dir / source / why`）、叠加图。
+
+### 14. `14_slip_report.py` — 滑移长度审核 + 结论数据
+
+```bash
+python scripts/14_slip_report.py "<根目录或组目录>" [--group a,b] [--out slip_length]
 ```
-<out>/<组名>_f<帧号>.png        原尺寸叠加图（青=反射面，红=入射轴，绿=亮轴）
-<out>/preview_bright.csv        group, frame, file, status, theta_i, theta_r, rho, source, n_r, rms_r, why
-```
 
-终端同时打印一行一组的表；`status` 为 `none` 时会给出 `why`
-（例如 `no bright core between two dark edges`）。
-
-> 它只读 `baseline.json`，**不写任何结果文件**，可以随时反复跑，不会污染正式数据。
+* 读每组的 `slip_length/result.json`，把已有的 `f*.png` 拼成 `<组>/slip_length/slip_montage.png`（审核用）；
+* 写根目录 `slip_summary.csv` / `.json`：每组 `n_frames / n_ok / n_none`，
+  以及两个起点的 `slip_px_mean ±std / slip_mm_mean ±std`、`slip_c_*`；
+* `none` 不参与平均（只统计 `status == "ok"` 的帧）。
 
 ---
 

@@ -28,6 +28,7 @@ C_IMP = (255, 120, 20)        # 冲击点（橙）
 C_OK = (60, 235, 110)
 C_NONE = (255, 190, 60)
 C_BAD = (255, 90, 90)
+C_SLIP = (80, 170, 255)       # 滑移长度（橙）
 
 FONT_CANDIDATES = [
     r"C:\Windows\Fonts\msyhbd.ttc",
@@ -125,7 +126,16 @@ def main(argv=None):
     ap.add_argument("--end", type=int, default=-1)
     ap.add_argument("--no-panel", action="store_true",
                     help="不画左上角的帧号/角度信息框")
+    ap.add_argument("--overlay", choices=["jet", "slip", "both", "none"],
+                    default="jet",
+                    help="叠加内容：jet=射流（默认）/ slip=滑移长度 / both / none")
+    ap.add_argument("--slip-dir", default="slip_length",
+                    help="滑移长度结果目录（默认 <组>/slip_length）")
     args = ap.parse_args(argv)
+
+    mode = args.overlay
+    draw_jet = mode in ("jet", "both")
+    draw_slip = mode in ("slip", "both")
 
     root = os.path.abspath(args.group)
     res_path = os.path.join(root, "jet_angle", "result.json")
@@ -138,6 +148,18 @@ def main(argv=None):
     bl = res["baseline"]["line"]
     _n = math.hypot(bl["a"], bl["b"]) or 1.0
     a_b, b_b, c_b = bl["a"] / _n, bl["b"] / _n, bl["c"] / _n
+
+    # 滑移长度结果（可选，按帧号索引）
+    slip_by = {}
+    if draw_slip:
+        sp = os.path.join(root, args.slip_dir, "result.json")
+        if os.path.exists(sp):
+            with open(sp, encoding="utf-8") as f:
+                sj = json.load(f)
+            for r in sj.get("frames") or []:
+                slip_by[int(r.get("frame", -1))] = r
+        else:
+            print("  [warn] 没有 %s，只画射流" % sp)
 
     out = args.out or os.path.join(root, "overlay.mp4")
     s = args.scale
@@ -168,14 +190,14 @@ def main(argv=None):
         def S(p):
             return (p[0] * s, p[1] * s)
 
-        # ---- 基准面 ----
+        # ---- 基准面 / 射流叠加 ----
         seg = line_pts(a_b, b_b, c_b, W, H)
-        if seg:
+        if draw_jet and seg:
             d.line([S(seg[0]), S(seg[1])], fill=C_BASE + (255,), width=2)
 
         x_imp, y_imp = fr.get("x_imp"), fr.get("y_imp")
         ok = fr.get("status") == "ok" and x_imp is not None
-        if x_imp is not None:
+        if draw_jet and x_imp is not None:
             P = (x_imp, y_imp)
             # ---- 法线（虚线，指向液体侧，长度 110 px）----
             nx, ny = -a_b, -b_b
@@ -215,6 +237,40 @@ def main(argv=None):
                        S((x_imp + r, y_imp + r))[0], S((x_imp + r, y_imp + r))[1]],
                       fill=C_IMP + (255,), outline=(20, 20, 20, 255), width=1)
 
+        # ---- 滑移长度 ----
+        sr = slip_by.get(int(fr.get("frame", i))) if draw_slip else None
+        if draw_slip and sr and sr.get("status") == "ok" \
+                and sr.get("p_start") and sr.get("p_end"):
+            ps = sr["p_start"]
+            pe = sr["p_end"]
+            pc = sr.get("p_contact")
+            nx, ny = -a_b, -b_b
+
+            def _cal(q, col):
+                d.line([S((q[0] + nx * 28, q[1] + ny * 28)),
+                        S((q[0] - nx * 28, q[1] - ny * 28))],
+                       fill=col + (255,), width=2)
+                r = 3
+                d.ellipse([S((q[0] - r, q[1] - r))[0], S((q[0] - r, q[1] - r))[1],
+                           S((q[0] + r, q[1] + r))[0], S((q[0] + r, q[1] + r))[1]],
+                          fill=col + (255,))
+
+            _cal(pe, C_SLIP)
+            if pc:
+                _cal(pc, (255, 0, 255))
+                d.line([S(pc), S(pe)], fill=(255, 0, 255, 255), width=2)
+            else:
+                _cal(ps, C_SLIP)
+                d.line([S(ps), S(pe)], fill=C_SLIP + (255,), width=2)
+            txt = "L = %.1f px" % sr["slip_px"]
+            if sr.get("slip_mm") is not None:
+                txt += " = %.3f mm" % sr["slip_mm"]
+            if sr.get("slip_c_px") is not None:
+                txt += "  (contact %.1f px)" % sr["slip_c_px"]
+            f_s = font(int(15 * s / 1.5))
+            d.text(S((pe[0] + 8, pe[1] - 22)), txt, font=f_s,
+                   fill=C_SLIP + (255,))
+
         # ---- 信息面板 ----
         st = fr.get("status", "?")
         st_txt, st_col = {"ok": ("有效", C_OK), "none": ("无出流", C_NONE),
@@ -232,12 +288,23 @@ def main(argv=None):
             lines.append(("θr = —", (200, 200, 200, 255)))
             lines.append((st_txt, st_col))
         if not args.no_panel:
+            if draw_slip:
+                if sr and sr.get("status") == "ok":
+                    lines.append(("L = %.1f px  %.3f mm"
+                                  % (sr["slip_px"], sr.get("slip_mm") or 0.0),
+                                  C_SLIP + (255,)))
+                else:
+                    lines.append(("L = —", (200, 200, 200, 255)))
             panel(d, (14, 14), lines, fs=int(17 * s / 1.5))
 
         # ---- 底部图例 ----
         f = font(int(14 * s / 1.5), bold=False)
-        items = [(C_BASE, "基准面"), (C_INC, "入射轴"),
-                 (C_REF, "出流轴"), (C_NRM, "法线")]
+        items = []
+        if draw_jet:
+            items += [(C_BASE, "基准面"), (C_INC, "入射轴"),
+                      (C_REF, "出流轴"), (C_NRM, "法线")]
+        if draw_slip:
+            items += [(C_SLIP, "滑移长度")]
         x = 16
         y = vh - int(26 * s / 1.5)
         for col, name in items:
