@@ -207,11 +207,34 @@ def _legend_patch(items, fs, scale):
     return np.asarray(im)
 
 
+def _resolve_out(out, root):
+    """解析 --out：
+
+    * 不给       -> <组目录>/overlay.mp4（默认）；
+    * 给目录（存在，或以 / \\ 结尾，或没有 .mp4 后缀）-> <目录>/overlay.mp4（会自动建目录）；
+    * 给纯文件名 -> <组目录>/<文件名>（也是原目录下）；
+    * 给其它路径 -> 按给定路径（会自动建父目录）。
+    """
+    if not out:
+        return os.path.join(root, "overlay.mp4")
+    out = os.path.expanduser(str(out))
+    if os.path.isdir(out) or out.endswith(("/", "\\")) or \
+            not out.lower().endswith(".mp4"):
+        os.makedirs(out, exist_ok=True)
+        return os.path.join(out, "overlay.mp4")
+    parent = os.path.dirname(out)
+    if not parent:
+        return os.path.join(root, out)          # 纯文件名 -> 组目录
+    os.makedirs(parent, exist_ok=True)
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="12_overlay_video",
                                  description="测量结果叠加视频")
     ap.add_argument("group", help="组目录（含 jet_angle/result.json）")
-    ap.add_argument("--out", default=None, help="输出 mp4（默认 <组目录>/overlay.mp4）")
+    ap.add_argument("--out", default=None,
+                    help="输出 mp4 路径，或输出目录（默认 <组目录>/overlay.mp4）")
     ap.add_argument("--fps", type=int, default=30)
     ap.add_argument("--scale", type=float, default=1.5)
     ap.add_argument("--stride", type=int, default=1)
@@ -256,7 +279,7 @@ def main(argv=None):
         else:
             print("  [warn] 没有 %s，只画射流" % sp)
 
-    out = args.out or os.path.join(root, "overlay.mp4")
+    out = _resolve_out(args.out, root)
     s = args.scale
     vw, vh = int(round(W * s)), int(round(H * s))
     writer = cv2.VideoWriter(out, cv2.VideoWriter_fourcc(*"mp4v"),

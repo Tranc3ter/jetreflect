@@ -457,7 +457,7 @@ python scripts/11_plot_velocity.py "<根目录>" [--out 目录]
 ### 12. `12_overlay_video.py` — 带标注的 MP4
 
 ```bash
-python scripts/12_overlay_video.py "<组目录>" [--out overlay.mp4] \
+python scripts/12_overlay_video.py "<组目录>" [--out 视频.mp4|目录] \
     [--fps 30] [--scale 1.5] [--stride 1] [--start 0] [--end -1] [--no-panel] \
     [--overlay jet|slip|both|none] [--slip-dir slip_length]
 ```
@@ -477,6 +477,9 @@ python scripts/12_overlay_video.py "<组目录>" [--out overlay.mp4] \
 
 `--overlay` 选择叠加内容：`jet`（默认，上面的射流元素）/ `slip`（滑移长度：品红卡尺=接触起点、红卡尺=脱离点，同时显示两个长度）/ `both` / `none`（只有原始帧）。
 `--slip-dir` 指定滑移结果目录（默认 `<组>/slip_length`）。
+
+`--out` 默认在**原组目录**下生成 `overlay.mp4`；也可以给一个目录（写 `<目录>/overlay.mp4`）、
+给纯文件名（写在组目录下）、或给完整路径（如 `D:\videos\M008.mp4`）。
 2001 帧、1.5×（960×720）、30 fps 约 2 分钟渲染，文件 30 MB 左右。
 编码 `mp4v`（H.264 兼容容器），PowerPoint 可直接插入播放。
 
