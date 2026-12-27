@@ -204,8 +204,7 @@ def main(argv=None):
     root = os.path.abspath(args.root)
     cfg = pipeline.load_config(root)
     # 单组目录也接受
-    if not pipeline.groups_of(root, cfg) and \
-            os.path.exists(os.path.join(root, "baseline.json")):
+    if os.path.exists(os.path.join(root, "baseline.json")):
         groups = [{"name": os.path.basename(root),
                    "label": os.path.basename(root),
                    "dir": root,

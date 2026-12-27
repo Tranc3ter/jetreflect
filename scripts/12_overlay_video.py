@@ -391,7 +391,9 @@ def main(argv=None):
                 lines.append(("θi = %.2f°    θr = %.2f°"
                               % (fr["theta_i"], fr["theta_r"]),
                               (255, 255, 255, 255)))
-                lines.append(("ρ = %.2f     %s" % (fr["rho"], st_txt), st_col))
+                rho_txt = ("%.2f" % fr["rho"]) if fr.get("rho") is not None \
+                    else "—"
+                lines.append(("ρ = %s     %s" % (rho_txt, st_txt), st_col))
             else:
                 lines.append(("θi = %.2f°" % fr["theta_i"]
                               if fr.get("theta_i") is not None else "θi = —",

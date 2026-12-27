@@ -98,7 +98,8 @@ def discover_groups(root, min_frames=20, skip=None):
     skip = set(s.lower() for s in (skip or ()))
     default_skip = {"sample", "jet_angle", "results", "_summary", "doc", "docs",
                     "config", "tools", "deck", "paper", ".git", "__pycache__",
-                    "preview", "preview_bright", "jet_angle_sample"}
+                    "preview", "preview_bright", "jet_angle_sample",
+                    "slip_length", "review", "qc"}
     out = []
     try:
         names = os.listdir(root)

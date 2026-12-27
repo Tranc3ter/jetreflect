@@ -6,8 +6,11 @@
     终点 = 射流脱离板面（射流内暗边与板面液膜之间出现持续亮隙）。
 做法：
     把画面转到"反射面竖直"（与 v2 同一个 View），沿板面方向逐行扫描：
-    * 脱离判据与 02 的出流检测一致（暗边—亮核—暗边，ref_v 取窗，bg-cmin 阈值）；
-    * 找不到脱离时退回"贴板液膜厚度"法；
+    * 脱离判据：截面暗带刚分裂成两段（板面暗带 + 射流暗带）且中间出现亮隙
+      >= gap_min（默认 2 px），在 20 行窗口里 >= 8 行如此；
+      这里把“射流暗带离开板面暗带”的第一行当作脱离点（贴着板时暗区连成一段）；
+      更下游出现 3 段（内暗边、外暗边分开）时仍然算已脱离；
+    * 找不到分离段时退回"贴板液膜厚度"法；
     * 再不行记 none。
 """
 import cv2
@@ -24,8 +27,10 @@ DEFAULT = {
     "gap_rows": 60,       # 允许的断口（行）
     "smooth": 21,         # h(u) 中值滤波窗口
     "max_run": 700,       # 最远搜索距离（沿板 px）
-    "gap_min": 8.0,       # 射流与板面间亮隙至少这么宽才算脱离
-    "gap_run": 10,        # 亮隙要连续这么多行才算脱离
+    "gap_min": 2.0,       # 射流内暗边离开板面（亮隙）超过这么多 px 就算脱离
+    "gap_run": 8,         # 窗口内至少有这么多行是"已脱离"
+    "gap_win": 20,        # 窗口长度（行）
+    "core_contrast": 40.0,  # 亮核判定：峰值 >= bg - core_contrast（比 02 的 12 松）
 }
 
 
@@ -75,14 +80,21 @@ def _thickness(V, xs, vs, y, thr):
     return _thickness_vals(V.img[y, xs].astype(np.float32), vs, thr)
 
 
-def _detach_gap_vals(vals, vs, bg, p):
+def _detach_vals(vals, vs, bg, p, cslip=None):
+    """返回 (亮隙宽, 射流暗带起点)（px）；识别不到返回 (None, None)。
+
+    2 段暗带（板面暗带 + 射流暗带）且中间是亮隙：已分离；
+    3 段（板面暗带 + 射流内暗边 + 射流外暗边）：已分离，亮隙取内暗边与前面一段之间；
+    只有 1 段：还贴着板。
+    """
     thr = bg - float(p["cmin"])
     wmin = float(p.get("bright_min_width", 2.0))
     wmax = float(p.get("bright_max_width", 26.0))
-    cmin_core = float(p.get("bright_contrast", 12.0))
+    cslip = cslip or {}
+    cmin_core = float(cslip.get("core_contrast", 40.0))
     idx = np.nonzero(vals < thr)[0]
     if idx.size == 0:
-        return None
+        return None, None
     cut = np.nonzero(np.diff(idx) > 1)[0]
     runs = []
     st = 0
@@ -91,26 +103,39 @@ def _detach_gap_vals(vals, vs, bg, p):
         st = c + 1
     runs.append((int(idx[st]), int(idx[-1])))
     if len(runs) < 2:
-        return None
+        return None, None
+    if len(runs) == 2:
+        # 只有 2 段：板面暗带 + 射流暗带。中间那条亮带就是"离开板面"后的间隙
+        # （贴着板时整个暗区连成一段，所以第一行分裂就是脱离点）。
+        p0, p1 = runs[0]
+        j0, j1 = runs[1]
+        if j1 > vals.size - 4:
+            return None, None
+        c0, c1 = p1 + 1, j0 - 1
+        if c1 - c0 < wmin or c1 - c0 > wmax:
+            return None, None
+        if float(vals[c0:c1 + 1].max()) < bg - cmin_core:
+            return None, None
+        return float(vs[j0] - vs[p1]), float(vs[j0])
+    if len(runs) < 3:
+        return None, None
     in0, in1 = runs[-2]                    # 射流的内暗边（靠板一侧）
     out0, out1 = runs[-1]                  # 射流的外暗边
     if in0 < 3 or out1 > vals.size - 4:
-        return None                        # 贴着窗口 / 被窗口截断
+        return None, None                  # 贴着窗口 / 被窗口截断
     c0, c1 = in1 + 1, out0 - 1             # 两暗边之间的亮核
     if c1 - c0 < wmin or c1 - c0 > wmax:
-        return None
+        return None, None
     core = vals[c0:c1 + 1]
     peak = float(core.max())
     if peak < bg - cmin_core:              # 没有亮核 → 不是射流
-        return None
-    if len(runs) >= 3:                     # 板面一侧还有液膜暗带
-        return float(vs[in0] - vs[runs[-3][1]])
-    return float(vs[in0])                  # 从板面算起
+        return None, None
+    return float(vs[in0] - vs[runs[-3][1]]), float(vs[in0])
 
 
-def _detach_gap(V, xs, vs, y, bg, p):
-    """射流（亮核夹在两暗边之间，与 v2._bright_axis 同一判据）与板面之间亮隙宽。"""
-    return _detach_gap_vals(V.img[y, xs].astype(np.float32), vs, bg, p)
+def _detach_gap(V, xs, vs, y, bg, p, cslip=None):
+    """亮隙宽（px）；识别不到射流返回 None。"""
+    return _detach_vals(V.img[y, xs].astype(np.float32), vs, bg, p, cslip)[0]
 
 
 def _inside(V, x0, y, w, h):
@@ -184,8 +209,8 @@ def measure(scene, path, frame=None, row=None, params=None, px_per_mm=None):
     okd = (xd >= 0) & (xd < V.size[0])
     vd, xd = vd[okd], xd[okd]
 
-    # 一次扫描同时算厚度 h(u) 和脱离亮隙
-    us, hs, gps = [], [], []
+    # 一次扫描同时算厚度 h(u)、脱离亮隙、射流内暗边位置
+    us, hs, gps, eps = [], [], [], []
     for du in range(0, int(prm["max_run"]) + 1):
         yy = int(round(y_imp + d * du))
         if yy < 2 or yy >= hv - 2 or not _inside(V, x0, yy, w0, h0):
@@ -193,7 +218,9 @@ def measure(scene, path, frame=None, row=None, params=None, px_per_mm=None):
         us.append(float(du))
         rowv = V.img[yy]
         hs.append(_thickness_vals(rowv[xs].astype(np.float32), vs, thr))
-        gps.append(_detach_gap_vals(rowv[xd].astype(np.float32), vd, bg, p2))
+        gp, ep = _detach_vals(rowv[xd].astype(np.float32), vd, bg, p2, prm)
+        gps.append(gp)
+        eps.append(ep)
     if len(us) < 5:
         out["why"] = "plate too short in view"
         return out
@@ -213,17 +240,23 @@ def measure(scene, path, frame=None, row=None, params=None, px_per_mm=None):
     bare_px = max(0.0, bare_px)
     out["bare_px"] = bare_px
 
-    # 主判据：射流脱离板面（与 02 的出流检测一致）
-    gmin = float(prm.get("gap_min", 8.0))
-    gspan = int(prm.get("gap_run", 10))
-    run, u_det = 0, None
-    for i, gp in enumerate(gps):
-        if gp is not None and gp >= gmin:
-            run += 1
-            if run >= gspan and u_det is None:
-                u_det = float(us[max(0, i - gspan + 1)])
-        else:
-            run = 0
+    # 主判据：射流内暗边离开板面（板面暗带与射流内暗边之间出现亮隙）
+    gmin = float(prm.get("gap_min", 2.0))
+    gspan = int(prm.get("gap_run", 8))
+    gwin = int(prm.get("gap_win", 20))
+    sep = [(gp is not None and gp >= gmin) for gp in gps]
+    u_first = None
+    for i in range(len(sep)):
+        if not sep[i]:
+            continue
+        j = min(len(sep), i + gwin)
+        if sum(sep[i:j]) >= gspan:
+            u_first = float(us[i])
+            break
+
+    # 脱离点 = 第一段持续分离的位置（射流暗带和板面暗带开始分开的那一行）
+    u_det = u_first
+    out["u_first_sep"] = u_first
 
     if u_det is not None:
         u_end = u_det
