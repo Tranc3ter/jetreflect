@@ -144,8 +144,11 @@ def select_roi(img):
 
 # ---------------------------------------------------------------- measure
 def find_baseline(Y, XL, XR, ext_rows=3):
-    """接触线 y0：轮廓宽度 w(y) 的极值点（液珠与其镜像的分界），
-    用镜像对称性在候选极值里选最对称的。"""
+    """接触线 y0（液珠与其镜像的分界）：
+
+    * 轮廓宽度出现极小值、且之后宽度又变大（描到了镜像）→ 用镜像对称性在候选里挑；
+    * 暗衬底上镜像描不到（轮廓进入衬底就断）→ 取轮廓结束行 +0.5 px。
+    """
     w = XR - XL
     if w.size < 15:
         return None, None
@@ -154,6 +157,7 @@ def find_baseline(Y, XL, XR, ext_rows=3):
                      np.ones(k) / k, mode="valid")
     d = np.diff(ws)
     cands = []
+    mirror_cands = []
     for i in range(2, len(ws) - 2):
         if d[i - 1] * d[i] < 0:                    # 符号变化 → 极值
             # 用抛物线在 (i-1, i, i+1) 上细化
@@ -161,10 +165,18 @@ def find_baseline(Y, XL, XR, ext_rows=3):
             den = a - 2.0 * b + c
             off = 0.5 * (a - c) / den if abs(den) > 1e-9 else 0.0
             yc = Y[i] + off
-            if Y.min() + 2 <= yc <= Y.max() - 2:
-                cands.append(float(yc))
+            if not (Y.min() + 2 <= yc <= Y.max() - 2):
+                continue
+            is_min = b <= a and b <= c
+            cands.append(float(yc))
+            # 极小值、且之后宽度又变大 → 液珠下面还描到了镜像 → 这就是接触线
+            if is_min and i + 3 < len(ws) and ws[i + 3] > b + 0.5:
+                mirror_cands.append(float(yc))
     if not cands:
         return None, None
+    if not mirror_cands:
+        # 下面没描到镜像（暗衬底上轮廓一进衬底就断了）：液珠轮廓结束处就是接触线
+        return float(Y.max()) + 0.5, None
 
     def sym_score(y0):
         s = 0.0
@@ -181,7 +193,7 @@ def find_baseline(Y, XL, XR, ext_rows=3):
             kk += 1.0
         return (s / n) if n >= 3 else 1e9
 
-    best = min(cands, key=sym_score)
+    best = min(mirror_cands, key=sym_score)
     return best, sym_score(best)
 
 
