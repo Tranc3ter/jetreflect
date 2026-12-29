@@ -609,7 +609,7 @@ python scripts/16_set_meta.py "<根目录或组目录>" \
 
 ```bash
 python scripts/20_measure_contact_angle.py "<图片文件夹>" [--roi x0,y0,x1,y1] \
-    [--range a,b] [--win 15] [--skip 2] [--workers N] [--reselect] [--no-review] [--y0 Y]
+    [--range a,b] [--win 15] [--skip 2] [--workers N] [--no-review] [--y0 Y]
 ```
 
 一个文件夹 = 一段连续图像（`concat/forward`、`concat/backward` 这种有子文件夹的，会逐个处理，
@@ -617,7 +617,7 @@ python scripts/20_measure_contact_angle.py "<图片文件夹>" [--roi x0,y0,x1,y
 
 1. **框选液珠**：弹出 OpenCV 窗口（**只用第一帧**），鼠标拖一个框把液珠圈住（回车确认 / `c` 取消）；
    之后所有帧都用这个框，接触线 y0 也只在第一帧找一次（**液珠位置视为不变**）；
-   已有 `result/result.json` 时默认沿用上次的 ROI/y0，`--reselect` 重新框选；
+    **每次运行都重新框第一帧**（不会沿用上次 `result` 里的 ROI；给 `--roi` 可跳过框选）；
    接触线找法：轮廓宽度极小值 + 镜像对称性；如果暗衬底上镜像没描到（轮廓进衬底就断），
    就取轮廓结束行 +0.5 px 当接触线（`MX-5 ... M002-N009` 那种小液珠：y0≈424.5，θ≈148°）；
 2. **逐帧测量**：把画面转灰度、左右半框分别找轮廓（亚像素 50% 过零点），
@@ -627,11 +627,15 @@ python scripts/20_measure_contact_angle.py "<图片文件夹>" [--roi x0,y0,x1,y
    标题显示该范围 n / 均值 / 标准差；关闭窗口或回车确认）；
    `--range 100,1787` 可跳过这一步；
 4. **输出** 到 `<文件夹>/result/`：
-   * `per_frame.csv`：frame, file, theta, theta_L, theta_R, theta_circle, y0, width, height, rms_fit, qc
-   * `summary.csv`：n / mean / std / sem / 左右角均值 / 圆拟合 / 接触线宽度 / 有效范围 / ROI / y0
+   * `per_frame.csv`：frame, file, theta, theta_L, theta_R, theta_circle, y0, width, height, rms_fit, qc, used
+   * `summary.csv`：n / mean / std / sem / median / n_excluded / 左右角均值 / 圆拟合 / 接触线宽度 / 有效范围 / ROI / y0
    * `result.json`：同上 + ROI、参数
-   * `fig_theta.png`：逐帧接触角散点（qc 着色）+ 有效范围阴影 + 均值线 + 拟合 rms
+   * `fig_theta.png`：逐帧接触角散点（qc 着色，被剔除的标 ×）+ 有效范围阴影 + 均值线 + 拟合 rms
    * `fig_fit_montage.png`：有效范围内 6 帧的轮廓/切线/基线叠加示意
+
+**离群值**：在有效范围（且 qc<2）内先算中位数，**剔除与中位数相差 > 7° 的帧**
+（`summary.csv` 的 `median / n_excluded / outlier_deg`，`per_frame.csv` 的 `used` 列；
+被剔除的帧不参与均值/标准差/圆拟合等统计）。
 
 说明：切线窗口默认 `win=15 px、skip=2 px`（旧数据 768×576 那套标定）；换尺度用 `--win/--skip`。
 `--y0` 可固定接触线（不给就由第一帧自动找，之后所有帧共用）；旧 `concat/forward` 手调的是 `468.3`，

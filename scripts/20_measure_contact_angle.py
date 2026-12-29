@@ -18,7 +18,8 @@
   * 轨迹追踪的 x 搜索窗由 ROI 推出：左半框找左边缘、右半框找右边缘；
   * 接触线 y0（镜像线）= 轮廓宽度转折点，用镜像对称性在候选极值里挑；
   * 切线窗口 ``--win``（默认 15 px）、从接触线上方 ``--skip`` px 起（默认 2 px）；
-  * 已有 ``result/result.json`` 时会沿用里面的 ROI/y0 等，加 ``--reselect`` 重新框选。
+  * 每次运行都重新在第一帧框选 ROI（给 ``--roi x0,y0,x1,y1`` 可跳过框选）；
+  接触线 y0 也每次从第一帧重找；想固定接触线加 ``--y0``。
 
 可选：``--no-review`` 不做交互审核（直接用全部有效帧）。
 """
@@ -255,7 +256,8 @@ def measure_image(path, roi, win=15.0, skip=2.0, y0_fixed=None):
     out.update(theta=float(np.nanmean([tL, tR])),
                theta_L=float(tL), theta_R=float(tR),
                theta_circle=float(th_c), y0=float(y0), width=w_at,
-               height=h, rms_fit=float(rms))
+               height=h, rms_fit=float(rms),
+               trace_from=float(Y.min()), trace_to=float(Y.max()))
     if np.isfinite(tL) and np.isfinite(tR):
         out["qc"] = 1 if (abs(tL - tR) > 4 or rms > 1.5) else 0
     else:
@@ -295,6 +297,8 @@ def select_range_gui(frames, theta, qc, title="contact angle"):
 
     def onselect(xmin, xmax):
         lo, hi = min(xmin, xmax), max(xmin, xmax)
+        lo = max(lo, float(frames.min()))
+        hi = min(hi, float(frames.max()))
         sel["r"] = (lo, hi)
         m = good & (frames >= lo) & (frames <= hi)
         if m.sum():
@@ -330,30 +334,37 @@ def _save_figs(folder, out_dir, frames, rows, valid, roi, y0_med, win, skip):
     thl = np.array([r["theta_L"] for r in rows], float)
     thr_ = np.array([r["theta_R"] for r in rows], float)
     qc = np.array([r["qc"] for r in rows], int)
+    used = np.array([r.get("used", 1) for r in rows], int)
     fr = np.array(frames, float)
+    n_used = int(used.sum())
+    if n_used == 0:
+        return None
+    mu = float(th[used == 1].mean())
+    sd = float(th[used == 1].std(ddof=1)) if n_used > 1 else 0.0
     valid_mask = None
     if valid:
         lo, hi = valid
         valid_mask = (fr >= lo) & (fr <= hi)
-    good = np.isfinite(th) & (qc < 2) & (valid_mask if valid_mask is not None
-                                         else True)
-    if not good.any():
-        return None
-    mu = float(th[good].mean())
-    sd = float(th[good].std(ddof=1)) if good.sum() > 1 else 0.0
+    base_ok = np.isfinite(th) & (qc < 2) & (valid_mask if valid_mask is not None
+                                            else True)
+    excl = base_ok & (used == 0)
     fig, ax = plt.subplots(2, 1, figsize=(11.0, 6.2), sharex=True,
                            gridspec_kw={"height_ratios": [2.4, 1.0]})
     ax[0].scatter(fr[qc == 0], th[qc == 0], s=8, c="#1f77b4", label="qc=0")
     ax[0].scatter(fr[qc == 1], th[qc == 1], s=10, c="#ff7f0e", label="qc=1")
     ax[0].scatter(fr[qc >= 2], th[qc >= 2], s=10, c="#d62728", label="qc=2")
+    if excl.any():
+        ax[0].scatter(fr[excl], th[excl], s=22, marker="x", c="#7f7f7f",
+                      label="excluded (>7° from median)")
     ax[0].plot(fr, thl, lw=0.4, color="#2ca02c", alpha=0.6, label="left")
     ax[0].plot(fr, thr_, lw=0.4, color="#9467bd", alpha=0.6, label="right")
     if valid:
         ax[0].axvspan(valid[0], valid[1], color="#d62728", alpha=0.08)
     ax[0].axhline(mu, color="crimson", ls="--", lw=1,
-                  label="mean %.2f° (n=%d)" % (mu, int(good.sum())))
+                  label="mean %.2f° (n=%d)" % (mu, n_used))
     ax[0].set_ylabel("contact angle (deg)")
-    ax[0].set_title("contact angle per frame  (valid range shaded)")
+    ax[0].set_title("contact angle per frame  (valid range shaded; "
+                    "|theta - median| > 7° excluded)")
     ax[0].grid(alpha=0.25)
     ax[0].legend(fontsize=8, loc="best", ncol=3)
     ax[1].scatter(fr, np.array([r["rms_fit"] for r in rows], float), s=6,
@@ -367,7 +378,7 @@ def _save_figs(folder, out_dir, frames, rows, valid, roi, y0_med, win, skip):
     plt.close(fig)
 
     # 6 帧叠加示意（在有效范围内均匀取）
-    ok_idx = np.nonzero(good)[0]
+    ok_idx = np.nonzero(used == 1)[0]
     if ok_idx.size:
         pick = ok_idx[np.linspace(0, ok_idx.size - 1, min(6, ok_idx.size)).astype(int)]
         tiles = []
@@ -445,7 +456,7 @@ def _image_path(folder, frame):
 
 # ------------------------------------------------------------------- main
 def run_folder(folder, out_name="result", roi=None, valid_range=None,
-               win=15.0, skip=2.0, workers=0, reselect=False,
+               win=15.0, skip=2.0, workers=0,
                no_review=False, y0_fixed=None):
     folder = os.path.abspath(folder)
     images = sorted(f for f in os.listdir(folder)
@@ -458,17 +469,9 @@ def run_folder(folder, out_name="result", roi=None, valid_range=None,
         _IMG_INDEX[i] = p
     out_dir = os.path.join(folder, out_name)
     os.makedirs(out_dir, exist_ok=True)
-    prev = {}
     res_path = os.path.join(out_dir, "result.json")
-    if os.path.exists(res_path) and not reselect:
-        try:
-            prev = json.load(open(res_path, encoding="utf-8"))
-        except Exception:                               # noqa: BLE001
-            prev = {}
-    if roi is None and prev.get("roi") and not reselect:
-        roi = tuple(prev["roi"])
-        print("沿用上次的 ROI：", roi)
     if roi is None:
+        # 每次运行都重新框选第一帧（不给 --roi 就一定会弹出 OpenCV 窗口）
         img0 = imread(images[0])                        # 只框第一帧
         g0 = gray_of(img0)
         vis = cv2.cvtColor(np.clip(g0, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
@@ -476,16 +479,24 @@ def run_folder(folder, out_name="result", roi=None, valid_range=None,
     roi = tuple(int(v) for v in roi)
     print("ROI = x [%d, %d]  y [%d, %d]"
           % (roi[0], roi[2], roi[1], roi[3]))
-    if y0_fixed is None and prev.get("y0") and not reselect:
-        y0_fixed = prev.get("y0")
     if y0_fixed is None:
-        # 接触线也只在第一帧找一次，后面所有帧都用它（液珠位置视为不变）
+        # 接触线只在第一帧找一次，后面所有帧都用它（液珠位置视为不变）；
+        # 每次运行都重新找，不沿用上次 result.json 里的 y0（旧版本可能算错过）
         r0 = measure_image(images[0], roi, win=win, skip=skip)
         if np.isfinite(r0["y0"]):
             y0_fixed = float(r0["y0"])
             print("接触线 y0 = %.2f （第一帧自动）" % y0_fixed)
+            if r0.get("trace_from") is not None:
+                print("  第一帧轮廓行 %.0f..%.0f（ROI 下沿 %.0f）"
+                      % (r0["trace_from"], r0["trace_to"], roi[3]))
+                if r0["trace_from"] is not None and \
+                        y0_fixed - r0["trace_from"] < 20:
+                    print("  [warn] 接触线离液珠顶部 <20 px：ROI 可能没框到"
+                          "液珠底部/衬底，或者这张图不是液珠")
         else:
             print("[warn] 第一帧没找到接触线，后面逐帧找")
+    else:
+        print("接触线 y0 = %.2f （手动 --y0）" % float(y0_fixed))
 
     n = len(images)
     rows = [None] * n
@@ -528,12 +539,26 @@ def run_folder(folder, out_name="result", roi=None, valid_range=None,
     else:
         valid = (0, n - 1)
     valid = (float(min(valid)), float(max(valid)))
+    valid = (max(0.0, valid[0]), min(float(n - 1), valid[1]))
     print("valid range: %.0f .. %.0f" % valid)
 
-    # 统计（只统计 qc<2 且在有效范围内）
-    sel = [r for r in rows
-           if r["qc"] < 2 and np.isfinite(r["theta"])
-           and valid[0] <= r["frame"] <= valid[1]]
+    # 统计（只统计 qc<2 且在有效范围内）；再剔除与中位数相差 > 7° 的值
+    sel0 = [r for r in rows
+            if r["qc"] < 2 and np.isfinite(r["theta"])
+            and valid[0] <= r["frame"] <= valid[1]]
+    th0 = np.array([r["theta"] for r in sel0], float)
+    med0 = float(np.median(th0)) if th0.size else float("nan")
+    if th0.size:
+        keep = np.abs(th0 - med0) <= 7.0
+    else:
+        keep = np.zeros(0, bool)
+    sel = [sel0[i] for i in range(len(sel0)) if keep[i]]
+    n_excl = int((~keep).sum()) if th0.size else 0
+    used_ids = set(r["frame"] for r in sel)
+    for r in rows:
+        r["used"] = 1 if r["frame"] in used_ids else 0
+    if n_excl:
+        print("剔除 %d 帧（与中位数 %.2f° 相差 > 7°）" % (n_excl, med0))
     ths = np.array([r["theta"] for r in sel], float)
     if ths.size:
         mean = float(ths.mean())
@@ -541,19 +566,21 @@ def run_folder(folder, out_name="result", roi=None, valid_range=None,
         sem = std / np.sqrt(ths.size)
     else:
         mean = std = sem = float("nan")
+
+    def _nanmean(vals):
+        a = np.asarray([v for v in vals if v is not None], float)
+        a = a[np.isfinite(a)]
+        return float(a.mean()) if a.size else float("nan")
+
     stat = dict(mean=mean, std=std, sem=sem, n=int(ths.size),
-                theta_L_mean=float(np.nanmean([r["theta_L"] for r in sel]))
-                if sel else float("nan"),
-                theta_R_mean=float(np.nanmean([r["theta_R"] for r in sel]))
-                if sel else float("nan"),
-                theta_circle_mean=float(np.nanmean(
-                    [r["theta_circle"] for r in sel]))
-                if sel else float("nan"),
-                width_mean=float(np.nanmean([r["width"] for r in sel]))
-                if sel else float("nan"))
+                median=med0, n_excluded=n_excl, outlier_deg=7.0,
+                theta_L_mean=_nanmean([r["theta_L"] for r in sel]),
+                theta_R_mean=_nanmean([r["theta_R"] for r in sel]),
+                theta_circle_mean=_nanmean([r["theta_circle"] for r in sel]),
+                width_mean=_nanmean([r["width"] for r in sel]))
 
     cols = ["frame", "file", "theta", "theta_L", "theta_R", "theta_circle",
-            "y0", "width", "height", "rms_fit", "qc"]
+            "y0", "width", "height", "rms_fit", "qc", "used"]
     with open(os.path.join(out_dir, "per_frame.csv"), "w", newline="",
               encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
@@ -562,7 +589,8 @@ def run_folder(folder, out_name="result", roi=None, valid_range=None,
     with open(os.path.join(out_dir, "summary.csv"), "w", newline="",
               encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=[
-            "n", "mean", "std", "sem", "theta_L_mean", "theta_R_mean",
+            "n", "mean", "std", "sem", "median", "n_excluded", "outlier_deg",
+            "theta_L_mean", "theta_R_mean",
             "theta_circle_mean", "width_mean", "valid_from", "valid_to",
             "roi_x0", "roi_y0", "roi_x1", "roi_y1", "y0"])
         w.writeheader()
@@ -580,8 +608,8 @@ def run_folder(folder, out_name="result", roi=None, valid_range=None,
     if p:
         print("figure  ->", p)
     if ths.size:
-        print("theta = %.2f +- %.2f  (n=%d, valid %.0f..%.0f)"
-              % (mean, std, ths.size, valid[0], valid[1]))
+        print("theta = %.2f +- %.2f  (n=%d, valid %.0f..%.0f, 剔除 %d)"
+              % (mean, std, ths.size, valid[0], valid[1], n_excl))
     return js
 
 
@@ -600,8 +628,6 @@ def main(argv=None):
                     help="接触线上方跳过多少 px (默认 2)")
     ap.add_argument("--workers", type=int, default=0,
                     help="并行线程数（默认 0=自动）")
-    ap.add_argument("--reselect", action="store_true",
-                    help="重新框选 ROI（即使 result 里已有）")
     ap.add_argument("--no-review", action="store_true",
                     help="不做交互审核，用全部有效帧")
     ap.add_argument("--y0", type=float, default=None,
@@ -636,7 +662,6 @@ def main(argv=None):
         print("\n== %s" % t)
         run_folder(t, out_name=args.out, roi=roi, valid_range=valid,
                    win=args.win, skip=args.skip, workers=args.workers,
-                   reselect=args.reselect,
                    no_review=args.no_review, y0_fixed=args.y0)
     return 0
 
