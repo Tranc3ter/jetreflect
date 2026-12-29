@@ -60,7 +60,7 @@ pip install -r requirements.txt        # numpy scipy opencv-python matplotlib
 | 4 | `04_report.py` | **只画图**：`fig_summary.png` + 每组 `sample/*.png` | 否 | 图片 |
 | 5 | `05_calibrate.py` | px/mm 标定（可选，We 需要） | **是** | `config.px_per_mm` |
 | 6 | `06_mark_diameter.py` | 标初始射流直径 D（一组一次） | **是** | `baseline.json.jet_diameter_*` |
-| 7 | `07_set_velocity.py` | 登记每组射流速度 | 否 | `baseline.json.velocity_mps` |
+| 7 | `07_set_velocity.py` | 登记每组射流速度 + 针管内径，并自动算流量 | 否 | `baseline.json.velocity_mps / needle_id_mm / flow_rate_mlmin` |
 | 8 | `08_jet_physics.py` | We / We⊥ / Re | 否 | `<组>/jet_physics.json` |
 | 9 | `09_plot_rho.py` | θr / ρ / dθr/dθi ~ θi | 否 | `fig_rho_vs_theta_i.png` 等 |
 | 10 | `10_plot_single.py` | θr–θi、ρ–θi 单张图 | 否 | `fig_single_*.png` |
@@ -70,6 +70,7 @@ pip install -r requirements.txt        # numpy scipy opencv-python matplotlib
 | 14 | `14_slip_report.py` | 滑移长度审核 + 汇总 | 否 | `slip_montage.png`、`slip_summary.*` |
 | 15 | `15_rename_all.py` | 把各组文件夹改名为 `入射角_反射角_速度_备注` | 否 | 改名 + 同步各 json/csv 的 group |
 | 16 | `16_set_meta.py` | 登记接触角 / 流量 / 针管内径 | 否 | `baseline.json` 的 `contact_angle_deg` / `flow_rate_mlmin` / `needle_id_mm` |
+| 20 | `20_measure_contact_angle.py` | 接触角：框选液珠 → 逐帧测 → 拖动选有效范围 | 否 | `<图片文件夹>/result/*` |
 
 * **1–4 是主链**：标线 → 测量 → 签核（顺带出表） → 出图。
   最小可用流程就是 **1 → 2 → 3 → 4**。
@@ -323,14 +324,15 @@ python scripts/06_mark_diameter.py "<根目录>" --diameter-px 25.0     # 批量
 
 ---
 
-### 7. `07_set_velocity.py` — 登记射流速度
+### 7. `07_set_velocity.py` — 登记射流速度 + 针管内径 → 流量
 
-速度**逐组**存进 `<组>/baseline.json`，测量之前就该填。
+速度、针管内径**逐组**存进 `<组>/baseline.json`，测量之前就该填；流量自动算。
 
 ```bash
-python scripts/07_set_velocity.py "<根目录>" --all          # 文件夹名当速度（0.9 / 1 / 1.5 / ...）
-python scripts/07_set_velocity.py "<根目录>" --group 2.5 --v 2.5
-python scripts/07_set_velocity.py "<组目录>" --v 2.0       # 单组
+python scripts/07_set_velocity.py "<根目录>" --all --d 0.5   # 文件夹名当速度（0.6 / 1 / 1.5 / ...）
+python scripts/07_set_velocity.py "<根目录>" --group 2.5 --v 2.5 --d 0.5
+python scripts/07_set_velocity.py "<组目录>" --v 2.0 --d 0.5  # 单组
+python scripts/07_set_velocity.py "<组目录>" --v 2.0          # 没给 --d：终端里问「针管内径 (mm)」
 ```
 
 | 选项 | 作用 |
@@ -338,6 +340,7 @@ python scripts/07_set_velocity.py "<组目录>" --v 2.0       # 单组
 | `--all` | 所有组的名字必须能转成数字，直接当速度 |
 | `--group a,b` | 只处理名字里含这些词的组（子串匹配） |
 | `--v 2.5` | 指定速度（不给就用文件夹名） |
+| `--needle-id 0.5` / `--d 0.5` | 针管内径（mm）；不给就沿用 baseline 已有值，再没有就在终端问一次 |
 | `--dry-run` | 只打印要写什么，不落盘 |
 
 写入字段（**不覆盖**其他字段）：
@@ -345,8 +348,15 @@ python scripts/07_set_velocity.py "<组目录>" --v 2.0       # 单组
 ```json
 "velocity_mps": 2.5,
 "velocity_source": "folder",              // 或 "manual"
-"velocity_updated": "2026-11-25T13:03:17"
+"needle_id_mm": 0.5,                      // 针管内径
+"needle_id_source": "arg",                // 或 "baseline" / "manual"
+"flow_rate_mlmin": 29.452,                // Q = π d²/4 · v（d mm，v m/s → mL/min）
+"flow_source": "computed: Q = pi*(d/2)^2*v",
+"velocity_updated": "2026-11-25T13:03:17",
+"meta_updated": "2026-11-25T13:03:17"
 ```
+
+流量公式：`Q [mL/min] = v [m/s] × 1000 [mm/s] × π(d/2)² [mm²] / 1000 × 60 = 60·v·π d²/4`。
 
 速度优先级（`08_jet_physics.py`）：`--velocity` 命令 > `baseline.json.velocity_mps` >
 `config.physics.velocity_ms` > 默认 2.0。
@@ -592,6 +602,38 @@ python scripts/16_set_meta.py "<根目录或组目录>" \
 只给哪一项就写哪一项；不给任何值则只打印当前登记情况。
 之后重跑 `03_review.py`，这些值就会出现在 `jet_angle_summary.csv` 的对应列里
 （没登记的为空；也可以在 `jet_angle_config.json` 里给整个数据集设默认值）。
+
+---
+
+### 20. `20_measure_contact_angle.py` — 接触角（独立工具）
+
+```bash
+python scripts/20_measure_contact_angle.py "<图片文件夹>" [--roi x0,y0,x1,y1] \
+    [--range a,b] [--win 15] [--skip 2] [--workers N] [--reselect] [--no-review] [--y0 Y]
+```
+
+一个文件夹 = 一段连续图像（`concat/forward`、`concat/backward` 这种有子文件夹的，会逐个处理，
+结果各自写进 `<子文件夹>/result/`）。流程：
+
+1. **框选液珠**：弹出 OpenCV 窗口（**只用第一帧**），鼠标拖一个框把液珠圈住（回车确认 / `c` 取消）；
+   之后所有帧都用这个框，接触线 y0 也只在第一帧找一次（**液珠位置视为不变**）；
+   已有 `result/result.json` 时默认沿用上次的 ROI/y0，`--reselect` 重新框选；
+2. **逐帧测量**：把画面转灰度、左右半框分别找轮廓（亚像素 50% 过零点），
+   在接触点附近 `win` px 内拟合二次多项式求切线 → 接触角（左/右取平均）+ 圆拟合交叉验证；
+   `qc=0` 正常、`qc=1` 可疑（左右差 >4° 或拟合 rms >1.5 px）、`qc=2` 失败；
+3. **人工审核**：弹出「接触角 ~ 帧号」散点图，**拖动选取有效帧范围**（松开即生效，
+   标题显示该范围 n / 均值 / 标准差；关闭窗口或回车确认）；
+   `--range 100,1787` 可跳过这一步；
+4. **输出** 到 `<文件夹>/result/`：
+   * `per_frame.csv`：frame, file, theta, theta_L, theta_R, theta_circle, y0, width, height, rms_fit, qc
+   * `summary.csv`：n / mean / std / sem / 左右角均值 / 圆拟合 / 接触线宽度 / 有效范围 / ROI / y0
+   * `result.json`：同上 + ROI、参数
+   * `fig_theta.png`：逐帧接触角散点（qc 着色）+ 有效范围阴影 + 均值线 + 拟合 rms
+   * `fig_fit_montage.png`：有效范围内 6 帧的轮廓/切线/基线叠加示意
+
+说明：切线窗口默认 `win=15 px、skip=2 px`（旧数据 768×576 那套标定）；换尺度用 `--win/--skip`。
+`--y0` 可固定接触线（不给就由第一帧自动找，之后所有帧共用）；旧 `concat/forward` 手调的是 `468.3`，
+自动找出来约 `467.6`（接触角差约 2.5°）。
 
 ---
 
