@@ -69,6 +69,7 @@ pip install -r requirements.txt        # numpy scipy opencv-python matplotlib
 | 13 | `13_measure_slip.py` | 滑移长度（液膜沿板面长度）测量 | 否 | `<组>/slip_length/*` |
 | 14 | `14_slip_report.py` | 滑移长度审核 + 汇总 | 否 | `slip_montage.png`、`slip_summary.*` |
 | 15 | `15_rename_all.py` | 把各组文件夹改名为 `入射角_反射角_速度_备注` | 否 | 改名 + 同步各 json/csv 的 group |
+| 16 | `16_set_meta.py` | 登记接触角 / 流量 / 针管内径 | 否 | `baseline.json` 的 `contact_angle_deg` / `flow_rate_mlmin` / `needle_id_mm` |
 
 * **1–4 是主链**：标线 → 测量 → 签核（顺带出表） → 出图。
   最小可用流程就是 **1 → 2 → 3 → 4**。
@@ -267,11 +268,22 @@ python scripts/04_report.py "<根目录>" [--group a,b] [--out jet_angle]
 数据表本身（`jet_angle_summary.csv` / `.json`）由 **3** 写出，列：
 
 ```
-group, n_frames, n_measured, n_valid, n_none, n_invalid, valid_ratio,
+group, folder_path, contact_angle_deg, velocity_mps, flow_rate_mlmin,
+needle_id_mm, n_frames, n_measured, n_valid, n_none, n_invalid, valid_ratio,
 theta_i_mean/std/median, theta_r_mean/std/median,
 angle_between_mean/std/median, rho_mean/std/median,
+slip_px_mean, slip_mm_mean,
 baseline_tilt_deg, px_per_mm, approved, operator, status
 ```
+
+* `contact_angle_deg`（接触角，°）、`velocity_mps`（射流速度，m/s）、
+  `flow_rate_mlmin`（流量，mL/min）、`needle_id_mm`（针管内径，mm）：
+  来自 `<组>/baseline.json` 的同名字段（config 里也可以给默认值）；
+  没登记就是**空**——用 `16_set_meta.py` 或 `07_set_velocity.py` 写进去；
+* `theta_i_mean`（入射角）、`theta_r_mean`（反射角）：该组所有有效帧的平均；
+* `slip_px_mean / slip_mm_mean`（滑动距离）：读 `<组>/slip_length/result.json`
+  里有效帧的平均；没测过滑移就留空；
+* `folder_path`：该组的文件夹绝对路径。
 
 `status` 会自动标 `ok` 或 `low-validity(N none)`（有效率 < 50% 时）。
 
@@ -475,7 +487,7 @@ python scripts/12_overlay_video.py "<组目录>" [--out 视频.mp4|目录] \
 | 左下角 | 颜色图例 |
 | 左上角 | 帧号 / θi / θr / ρ / 状态（`--no-panel` 可去掉） |
 
-`--overlay` 选择叠加内容：`jet`（默认，上面的射流元素）/ `slip`（滑移长度：品红卡尺=接触起点、红卡尺=脱离点，同时显示两个长度）/ `both` / `none`（只有原始帧）。
+`--overlay` 选择叠加内容：`jet`（默认，上面的射流元素）/ `slip`（滑移长度：品红卡尺=接触起点、红卡尺=脱离点，长度 = 两者沿板距离）/ `both` / `none`（只有原始帧）。
 `--slip-dir` 指定滑移结果目录（默认 `<组>/slip_length`）。
 
 `--out` 默认在**原组目录**下生成 `overlay.mp4`；也可以给一个目录（写 `<目录>/overlay.mp4`）、
@@ -494,11 +506,11 @@ python scripts/13_measure_slip.py "<根目录或组目录>" \
     [--out slip_length] [--review] [--force] [--workers N]
 ```
 
-**定义**（两个起点都算）：
+**定义**（只有一个起点）：
 
-* `slip_px / slip_mm`：**冲击点** → **射流脱离板面**（沿板面距离）；
-* `slip_c_px / slip_c_mm`：**液体与板面的接触起点** → 射流脱离板面（`slipline` 更贴近“滑移长度”）；
-* `contact_up_px`：接触起点在冲击点上游多少 px。
+* `slip_px / slip_mm`：**液体与板面的接触起点**（最上游端）→ **射流脱离板面**；
+* `contact_up_px`：接触起点在冲击点上游多少 px；
+* `u_start_px/u_end_px`（诊断）：接触起点、脱离点相对冲击点的 u 坐标。
 
 **脱离判据**（亮核判据来自 `v2._bright_axis`，脱离判据是本模块自己的）：
 
@@ -524,7 +536,7 @@ python scripts/13_measure_slip.py "<根目录或组目录>" \
   运行时会显示进度条（帧数 / 百分比 / 帧率 / ETA；输出被重定向时每 40 帧打印一次）；
 * `--review` 输出每帧叠加图 `f<帧号>.png`；
 * 产出：`<组>/<out>/result.json`、`per_frame.csv`
-  （`slip_px / slip_mm / slip_c_px / slip_c_mm / contact_up_px / u_end / bare_px / dir / source / why`）、叠加图。
+  （`slip_px / slip_mm / contact_up_px / u_start_px / u_end_px / bare_px / dir / source / why`）、叠加图。
 
 ### 14. `14_slip_report.py` — 滑移长度审核 + 结论数据
 
@@ -534,11 +546,11 @@ python scripts/14_slip_report.py "<根目录或组目录>" [--group a,b] [--out 
 
 * 读每组的 `slip_length/result.json`，把已有的 `f*.png` 拼成 `<组>/slip_length/slip_montage.png`（审核用）；
 * 写根目录 `slip_summary.csv` / `.json`：每组 `n_frames / n_ok / n_none`，
-  以及两个起点的 `slip_px_mean ±std / slip_mm_mean ±std`、`slip_c_*`；
+  以及 `slip_px_mean ±std / slip_mm_mean ±std`（接触起点起，单一长度）；
 * **每组图** `<组>/<out>/fig_slip_series.png`：左＝逐帧上流边界（接触起点）与下流边界（脱离点）
   散点 + 虚线均值，右＝两者分布直方图（和 `fig_timeseries.png` 同一风格）；
-* **汇总图** `<根目录>/fig_slip_vs_theta_i.png`：滑移长度（冲击点起、接触起点起两条）
-  对入射角 θi，误差棒为组内 std（横轴 20–80°）；
+* **汇总图** `<根目录>/fig_slip_vs_theta_i.png`：滑移长度（接触起点起）对入射角 θi，
+  误差棒为组内 std（横轴 20–80°）；
 * `none` 不参与平均（只统计 `status == "ok"` 的帧）。
 
 ---
@@ -565,6 +577,21 @@ python scripts/15_rename_all.py "<根目录>" [--note 备注] [--notes notes.jso
 * 改名后同步：各 `baseline.json` / `jet_angle/result.json` / `slip_length/result.json` /
   `jet_physics.json` 的 `group` 字段；根目录 `jet_angle_summary.csv/json`、
   `slip_summary.csv/json` 的 `group`；`sample/<旧组>_overlay.png` 文件名。
+
+---
+
+### 16. `16_set_meta.py` — 登记接触角 / 流量 / 针管内径
+
+```bash
+python scripts/16_set_meta.py "<根目录或组目录>" \
+    [--group a,b] [--contact-angle 60] [--flow-rate 12.5] [--needle-id 0.5] [--dry-run]
+```
+
+写进每组 `baseline.json`：`contact_angle_deg`（接触角，°）、`flow_rate_mlmin`（流量，mL/min）、
+`needle_id_mm`（针管内径，mm），并记 `meta_source` / `meta_updated`。
+只给哪一项就写哪一项；不给任何值则只打印当前登记情况。
+之后重跑 `03_review.py`，这些值就会出现在 `jet_angle_summary.csv` 的对应列里
+（没登记的为空；也可以在 `jet_angle_config.json` 里给整个数据集设默认值）。
 
 ---
 

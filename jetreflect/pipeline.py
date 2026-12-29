@@ -758,6 +758,20 @@ def _header(group, rows, width):
 
 
 # ---------------------------------------------------------------- summary
+def _mean_or_none(vals):
+    vals = [float(v) for v in vals if v is not None]
+    return (sum(vals) / len(vals)) if vals else None
+
+
+def _slip_means(group):
+    """(slip_px_mean, slip_mm_mean)."""
+    js = read_json(os.path.join(group["dir"], "slip_length",
+                                "result.json")) or {}
+    frames = [r for r in (js.get("frames") or []) if r.get("status") == "ok"]
+    return (_mean_or_none([r.get("slip_px") for r in frames]),
+            _mean_or_none([r.get("slip_mm") for r in frames]))
+
+
 def _stat_row(root, group, cfg, out_name=OUT_NAME):
     od = out_dir(group, out_name)
     res = read_json(os.path.join(od, "result.json"))
@@ -765,8 +779,16 @@ def _stat_row(root, group, cfg, out_name=OUT_NAME):
         return None
     st = res.get("stats", {})
     qc = read_json(os.path.join(od, "qc.json")) or {}
+    base = read_json(os.path.join(group["dir"], "baseline.json")) or {}
     row = {
         "group": group["name"],
+        "folder_path": os.path.abspath(group["dir"]),
+        "contact_angle_deg": _fmt(base.get("contact_angle_deg",
+                                           cfg.get("contact_angle_deg"))),
+        "velocity_mps": _fmt(base.get("velocity_mps")),
+        "flow_rate_mlmin": _fmt(base.get("flow_rate_mlmin",
+                                         cfg.get("flow_rate_mlmin"))),
+        "needle_id_mm": _fmt(base.get("needle_id_mm", cfg.get("needle_id_mm"))),
         "n_frames": res.get("frames_expected"),
         "n_measured": res.get("frames_measured"),
         "n_valid": res.get("n_valid"),
@@ -779,6 +801,9 @@ def _stat_row(root, group, cfg, out_name=OUT_NAME):
         row[k + "_mean"] = _fmt(d.get("mean"))
         row[k + "_std"] = _fmt(d.get("std"))
         row[k + "_median"] = _fmt(d.get("median"))
+    slip_px, slip_mm = _slip_means(group)
+    row["slip_px_mean"] = _fmt(slip_px) if slip_px is not None else None
+    row["slip_mm_mean"] = _fmt(slip_mm) if slip_mm is not None else None
     row["baseline_tilt_deg"] = _fmt((res.get("baseline") or {}).get("tilt_deg"))
     row["px_per_mm"] = cfg.get("px_per_mm")
     row["approved"] = qc.get("approved")
@@ -793,6 +818,10 @@ def write_summary(root, groups=None, cfg=None, out_name=OUT_NAME):
     """Write the per-group data tables (csv + json).  No plotting."""
     cfg = cfg or load_config(root)
     groups = groups or groups_of(root, cfg)
+    if not groups and os.path.exists(os.path.join(root, "baseline.json")):
+        groups = [{"name": os.path.basename(root),
+                   "label": os.path.basename(root), "dir": root,
+                   "images": list_images(root)}]
     rows = []
     for g in groups:
         r = _stat_row(root, g, cfg, out_name)

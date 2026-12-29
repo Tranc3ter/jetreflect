@@ -353,9 +353,8 @@ def main(argv=None):
         sr = slip_by.get(int(fr.get("frame", i))) if draw_slip else None
         if draw_slip and sr and sr.get("status") == "ok" \
                 and sr.get("p_start") and sr.get("p_end"):
-            ps = sr["p_start"]
-            pe = sr["p_end"]
-            pc = sr.get("p_contact")
+            ps = sr["p_start"]               # 接触起点
+            pe = sr["p_end"]                 # 脱离点
             nx, ny = -a_b, -b_b
 
             def _cal(q, col):
@@ -366,17 +365,11 @@ def main(argv=None):
                            cv2.LINE_AA)
 
             _cal(pe, C_SLIP)
-            if pc:
-                _cal(pc, (255, 0, 255))
-                cv2.line(img, S(pc), S(pe), bgr((255, 0, 255)), 2, cv2.LINE_AA)
-            else:
-                _cal(ps, C_SLIP)
-                cv2.line(img, S(ps), S(pe), bgr(C_SLIP), 2, cv2.LINE_AA)
+            _cal(ps, (255, 0, 255))
+            cv2.line(img, S(ps), S(pe), bgr((255, 0, 255)), 2, cv2.LINE_AA)
             txt = "L = %.1f px" % sr["slip_px"]
             if sr.get("slip_mm") is not None:
                 txt += " = %.3f mm" % sr["slip_mm"]
-            if sr.get("slip_c_px") is not None:
-                txt += "  (contact %.1f px)" % sr["slip_c_px"]
             patch = _text_patch(txt, fs_slip, C_SLIP)
             _paste(img, patch, S((pe[0] + 8, pe[1] - 22)))
 

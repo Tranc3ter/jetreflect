@@ -2,8 +2,8 @@
 """滑移长度（slip length）：液体沿板面接触 / 滑移的那一段长度。
 
 定义：
-    起点 = 冲击点（slip_*）或液体与板面的接触起点（slip_c_*）；
-    终点 = 射流脱离板面（射流内暗边与板面液膜之间出现持续亮隙）。
+    起点 = 液体与板面的接触起点（最上游端，冲击点上游若干 px）；
+    终点 = 射流脱离板面（射流暗带和板面暗带第一次分开）。
 做法：
     把画面转到"反射面竖直"（与 v2 同一个 View），沿板面方向逐行扫描：
     * 脱离判据：截面暗带刚分裂成两段（板面暗带 + 射流暗带）且中间出现亮隙
@@ -291,16 +291,12 @@ def measure(scene, path, frame=None, row=None, params=None, px_per_mm=None):
         u_end = float(us[end_i])
         out["source"] = "film"
     out["u_end"] = u_end
-    out["slip_px"] = u_end
     scale = float(px_per_mm or 0.0)
-    out["slip_mm"] = (u_end / scale) if scale > 0 else None
-    p_start = V.minv[:, :2].dot([x0, y_imp]) + V.minv[:, 2]
     y_end = y_imp + d * u_end
     p_end = V.minv[:, :2].dot([x0, y_end]) + V.minv[:, 2]
-    out["p_start"] = [float(p_start[0]), float(p_start[1])]
     out["p_end"] = [float(p_end[0]), float(p_end[1])]
 
-    # 另一个起点：液膜与板面接触的最上游端（相对冲击点，负 u）
+    # 起点：液膜与板面接触的最上游端（相对冲击点，负 u）
     thr_c = bare_px + float(prm["thick_margin"])
     up_last, up_miss = 0, 0
     for du in range(1, int(prm.get("max_up", 120)) + 1):
@@ -318,8 +314,10 @@ def measure(scene, path, frame=None, row=None, params=None, px_per_mm=None):
     y_c = y_imp - d * up_last
     p_c = V.minv[:, :2].dot([x0, y_c]) + V.minv[:, 2]
     out["p_contact"] = [float(p_c[0]), float(p_c[1])]
-    out["slip_c_px"] = float(u_end + up_last)
-    out["slip_c_mm"] = ((u_end + up_last) / scale) if scale > 0 else None
+    out["p_start"] = [float(p_c[0]), float(p_c[1])]
+    total = float(u_end + up_last)
+    out["slip_px"] = total
+    out["slip_mm"] = (total / scale) if scale > 0 else None
     out["u_start_px"] = -float(up_last)
     out["u_end_px"] = float(u_end)
     out["u_start_mm"] = (-float(up_last) / scale) if scale > 0 else None
@@ -349,22 +347,17 @@ def draw(img, scene, res, group="", frame=None, scale=1.0):
                      cv2.LINE_AA)
             cv2.circle(vis, tuple(np.int32(p)), 3, col, -1, cv2.LINE_AA)
 
+        if pc is None:
+            pc = res.get("p_start")
         if pc:
             caliper(pc, (255, 0, 255))      # 接触起点（品红）
             cv2.line(vis, tuple(np.int32(pc)), tuple(np.int32(pe)),
                      (255, 0, 255), 1, cv2.LINE_AA)
-        cv2.circle(vis, tuple(np.int32(ps)), 3, (0, 200, 255), -1, cv2.LINE_AA)
-        caliper(pe, (0, 0, 255))
+        caliper(pe, (0, 0, 255))            # 脱离点
     if res.get("slip_px") is not None:
-        txt = "slip(impact) = %.1f px" % res["slip_px"]
+        txt = "slip = %.1f px" % res["slip_px"]
         if res.get("slip_mm") is not None:
             txt += " = %.3f mm" % res["slip_mm"]
-        if res.get("slip_c_px") is not None:
-            txt2 = "slip(contact) = %.1f px" % res["slip_c_px"]
-            if res.get("slip_c_mm") is not None:
-                txt2 += " = %.3f mm" % res["slip_c_mm"]
-            cv2.putText(vis, txt2, (8, 44), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
-                        (255, 0, 255), 1, cv2.LINE_AA)
     else:
         txt = "slip: %s" % (res.get("why") or "none")
     if group:

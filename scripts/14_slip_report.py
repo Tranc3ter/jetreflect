@@ -125,14 +125,14 @@ def _theta_by_group(root):
 
 
 def _plot_summary(root, rows, theta):
-    """汇总图：滑移长度（冲击点起 / 接触起点起）~ 入射角。"""
+    """汇总图：滑移长度（接触起点起）~ 入射角。"""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     pairs = []
     for r in rows:
         ti = theta.get(r["group"])
-        if ti is None:
+        if ti is None or r.get("slip_mm_mean") is None:
             continue
         pairs.append((ti, r))
     if not pairs:
@@ -141,19 +141,14 @@ def _plot_summary(root, rows, theta):
     x = [p[0] for p in pairs]
     m1 = [p[1]["slip_mm_mean"] for p in pairs]
     s1 = [p[1]["slip_mm_std"] or 0.0 for p in pairs]
-    m2 = [p[1]["slip_c_mm_mean"] for p in pairs]
-    s2 = [p[1]["slip_c_mm_std"] or 0.0 for p in pairs]
     fig, ax = plt.subplots(figsize=(7.4, 4.6), dpi=220)
     ax.errorbar(x, m1, yerr=s1, fmt="o", ms=6, capsize=3.5, lw=1.2,
-                color="#d62728", label="冲击点起")
-    ax.errorbar(x, m2, yerr=s2, fmt="s", ms=6, capsize=3.5, lw=1.2,
-                color="#9467bd", label="接触起点起")
+                color="#9467bd")
     ax.set_xlabel("入射角 θi (deg)", fontsize=11)
     ax.set_ylabel("滑移长度 (mm)", fontsize=11)
     ax.set_title("滑移长度 ~ 入射角")
     ax.set_xlim(20, 80)
     ax.grid(alpha=0.3)
-    ax.legend(fontsize=9, frameon=False)
     fig.tight_layout()
     out = os.path.join(root, "fig_slip_vs_theta_i.png")
     fig.savefig(out, facecolor="white")
@@ -199,15 +194,11 @@ def main(argv=None):
         ok = [r for r in fr if r.get("status") == "ok"]
         mpx, spx, mpx_med = _stats([r.get("slip_px") for r in ok])
         mmm, smm, mmm_med = _stats([r.get("slip_mm") for r in ok])
-        mcx, scx, mcx_med = _stats([r.get("slip_c_px") for r in ok])
-        mcm, scm, mcm_med = _stats([r.get("slip_c_mm") for r in ok])
         rows.append({
             "group": g, "n_frames": len(fr), "n_ok": len(ok),
             "n_none": len(fr) - len(ok),
             "slip_px_mean": mpx, "slip_px_std": spx, "slip_px_median": mpx_med,
             "slip_mm_mean": mmm, "slip_mm_std": smm, "slip_mm_median": mmm_med,
-            "slip_c_px_mean": mcx, "slip_c_px_std": scx,
-            "slip_c_mm_mean": mcm, "slip_c_mm_std": scm,
             "status": "ok" if len(ok) > 0 else "none",
         })
         if args.out and os.path.isdir(od):
@@ -219,8 +210,7 @@ def main(argv=None):
     csv_p = os.path.join(root, "slip_summary.csv")
     cols = ["group", "n_frames", "n_ok", "n_none", "slip_px_mean",
             "slip_px_std", "slip_px_median", "slip_mm_mean", "slip_mm_std",
-            "slip_mm_median", "slip_c_px_mean", "slip_c_px_std",
-            "slip_c_mm_mean", "slip_c_mm_std", "status"]
+            "slip_mm_median", "status"]
     with open(csv_p, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=cols)
         w.writeheader()
@@ -228,17 +218,14 @@ def main(argv=None):
             w.writerow({k: ("" if r[k] is None else r[k]) for k in cols})
     write_json(os.path.join(root, "slip_summary.json"),
                {"schema": "jetreflect/slip-summary-1", "groups": rows})
-    print("%-26s %6s %6s %10s %10s %10s %11s %8s" %
-          ("group", "n", "ok", "slip_px", "slip_mm", "std_mm",
-           "contact_mm", "std_c"))
+    print("%-26s %6s %6s %10s %10s %8s" %
+          ("group", "n", "ok", "slip_px", "slip_mm", "std_mm"))
     for r in rows:
-        print("%-26s %6d %6d %10s %10s %10s %11s %8s" % (
+        print("%-26s %6d %6d %10s %10s %8s" % (
             r["group"], r["n_frames"], r["n_ok"],
             "%.1f" % r["slip_px_mean"] if r["slip_px_mean"] is not None else "-",
             "%.3f" % r["slip_mm_mean"] if r["slip_mm_mean"] is not None else "-",
-            "%.3f" % r["slip_mm_std"] if r["slip_mm_std"] is not None else "-",
-            "%.3f" % r["slip_c_mm_mean"] if r.get("slip_c_mm_mean") is not None else "-",
-            "%.3f" % r["slip_c_mm_std"] if r.get("slip_c_mm_std") is not None else "-"))
+            "%.3f" % r["slip_mm_std"] if r["slip_mm_std"] is not None else "-"))
     print("summary ->", csv_p)
     _plot_summary(root, rows, _theta_by_group(root))
     print("figure ->", os.path.join(root, "fig_slip_vs_theta_i.png"))
