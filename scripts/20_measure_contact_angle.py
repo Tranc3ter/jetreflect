@@ -169,14 +169,21 @@ def find_baseline(Y, XL, XR, ext_rows=3):
             if not (Y.min() + 2 <= yc <= Y.max() - 2):
                 continue
             is_min = b <= a and b <= c
+            if not is_min:
+                continue
+            # 液珠下半部分：极小值之前宽度得是"从大变小"（排除针管-液珠交界处
+            # 那种近似等宽的假极小值）
+            if i < 8 or ws[i - 8] <= b + 1.5:
+                continue
             cands.append(float(yc))
-            # 极小值、且之后宽度又变大 → 液珠下面还描到了镜像 → 这就是接触线
-            if is_min and i + 3 < len(ws) and ws[i + 3] > b + 0.5:
+            # 极小值、且之后宽度又变大 → 下面还描到了镜像 → 这就是接触线
+            if i + 3 < len(ws) and ws[i + 3] > b + 0.5:
                 mirror_cands.append(float(yc))
-    if not cands:
-        return None, None
     if not mirror_cands:
-        # 下面没描到镜像（暗衬底上轮廓一进衬底就断了）：液珠轮廓结束处就是接触线
+        # 下面没描到镜像（暗衬底上轮廓一进衬底就断了），或者极小值后没再回升：
+        # 接触线就是最后一个候选极小值；连候选都没有就取轮廓结束处。
+        if cands:
+            return float(cands[-1]), None
         return float(Y.max()) + 0.5, None
 
     def sym_score(y0):
@@ -302,11 +309,15 @@ def select_range_gui(frames, theta, qc, title="contact angle"):
         sel["r"] = (lo, hi)
         m = good & (frames >= lo) & (frames <= hi)
         if m.sum():
-            mu, sd = float(theta[m].mean()), float(theta[m].std(ddof=1)) \
-                if m.sum() > 1 else 0.0
-            ax.set_title("valid: %.0f..%.0f  n=%d  mean=%.2f  sd=%.2f "
-                         "(drag again / close window = accept)"
-                         % (lo, hi, int(m.sum()), mu, sd))
+            t = theta[m]
+            med = float(np.median(t))
+            keep = np.abs(t - med) <= 7.0
+            nkeep = int(keep.sum())
+            mu = float(t[keep].mean()) if nkeep else float("nan")
+            sd = float(t[keep].std(ddof=1)) if nkeep > 1 else 0.0
+            ax.set_title("valid: %.0f..%.0f  n=%d (剔除 %d, >7° from median)  "
+                         "mean=%.2f  sd=%.2f  (drag again / close = accept)"
+                         % (lo, hi, nkeep, int((~keep).sum()), mu, sd))
         fig.canvas.draw_idle()
 
     span = SpanSelector(ax, onselect, "horizontal", useblit=True,
