@@ -583,7 +583,8 @@ python scripts/15_rename_all.py "<根目录>" [--note 备注] [--notes notes.jso
   * px/mm 已标定：config 的 `px_per_mm` 或 `baseline.json.diameter_px_per_mm`；
 * 备注：`--note` 给所有组一个统一备注（如 `pillar`）；`--notes notes.json` 逐组指定
   （JSON 对象：`{"旧组名": "备注"}`，优先于 `--note`）；
-* 取整后重名会直接报错并列出冲突组，要求用 `--notes` 区分；
+* 重名时**自动在备注后加 `_1`、`_2` …**（例：`68_70_2-0_pillar` / `68_70_2-0_pillar_1`；
+  目标名和已有文件夹重名也一样加后缀）；
 * 改名后同步：各 `baseline.json` / `jet_angle/result.json` / `slip_length/result.json` /
   `jet_physics.json` 的 `group` 字段；根目录 `jet_angle_summary.csv/json`、
   `slip_summary.csv/json` 的 `group`；`sample/<旧组>_overlay.png` 文件名。

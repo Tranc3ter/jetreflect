@@ -17,6 +17,7 @@
 
 改名后同步更新：各 result.json / baseline.json / jet_physics.json 的 group 字段，
 根目录 jet_angle_summary.csv/json、slip_summary.csv/json 的 group，以及 sample/*.png 文件名。
+重名时自动在备注后加后缀：_1、_2 ……（如 68_70_2-0_pillar / 68_70_2-0_pillar_1）。
 """
 import argparse
 import csv
@@ -181,26 +182,27 @@ def main(argv=None):
             continue
         todo.append((g, new, (ti, tr, v), note))
 
-    # 冲突检查
-    targets = {}
-    for g, new, vals, note in todo:
-        targets.setdefault(new, []).append(g["name"])
-    clash = {k: v for k, v in targets.items() if len(v) > 1}
-    if clash:
-        print("!! 目标名冲突（取整后重名）：")
-        for k, v in clash.items():
-            print("   %s <- %s" % (k, ", ".join(v)))
-        print("   可用 --notes notes.json 给同名的组加不同备注（旧组名 -> 备注）")
-        return 1
+    # 重名自动加后缀：_1、_2 …（加在备注后面）
+    used = set()
     existing = {d.lower() for d in os.listdir(root)}
-    for g, new, vals, note in todo:
-        if new.lower() in existing and new.lower() != g["name"].lower():
-            print("!! 目标已存在：%s" % new)
-            return 1
+    planned = []
+    for g, base_new, vals, note in todo:
+        cand = base_new
+        k = 0
+        while (cand.lower() in used) or (
+                cand.lower() in existing
+                and cand.lower() != g["name"].lower()):
+            k += 1
+            cand = "%s_%d" % (base_new, k)
+        used.add(cand.lower())
+        planned.append((g, cand, vals, note))
+    todo = planned
 
     print("组数 %d：可改 %d，跳过 %d" % (len(groups), len(todo), len(bad)))
     for g, new, (ti, tr, v), note in todo:
-        print("  %-30s -> %s" % (g["name"], new))
+        base = _new_name(ti, tr, v, note)
+        print("  %-30s -> %s%s" % (g["name"], new,
+                                    "" if new == base else "  （重名自动加后缀）"))
     for name, probs in bad:
         print("  [skip] %s" % name)
         for p in probs:
