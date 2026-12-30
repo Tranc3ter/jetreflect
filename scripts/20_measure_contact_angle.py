@@ -206,9 +206,14 @@ def find_baseline(Y, XL, XR, ext_rows=3):
 
 
 def _circle_check(Y, XL, XR, y0, w, h):
-    """全局圆拟合交叉验证（角度，度）。"""
+    """全局圆拟合交叉验证（角度，度）。只用液珠主体（宽度 ≥ 0.4×最大宽度，
+    排除针管那段细的轮廓）。"""
     H = y0 - Y
+    ww = XR - XL
+    wmax = float(ww.max()) if ww.size else 0.0
     m = (H >= max(8.0, 0.08 * h)) & (H <= min(85.0, 0.9 * h))
+    if wmax > 0:
+        m = m & (ww >= 0.4 * wmax)
     if m.sum() > 12:
         xs = np.r_[XL[m], XR[m]]
         ys = np.r_[Y[m], Y[m]]
@@ -217,7 +222,7 @@ def _circle_check(Y, XL, XR, y0, w, h):
         b = xs * xs + Yh * Yh
         (cx, cy, c), *_ = np.linalg.lstsq(A, b, rcond=None)
         r = np.sqrt(c + cx * cx + cy * cy)
-        d = -cy
+        d = cy          # 圆心在基线上方的高度（Yh 坐标，向上为正）
         if r > 1e-6:
             return 180.0 - np.degrees(np.arccos(np.clip(d / r, -1.0, 1.0)))
     return np.nan
@@ -257,7 +262,11 @@ def measure_image(path, roi, win=15.0, skip=2.0, y0_fixed=None):
     tR = angle_from_slope(oR[1], +1) if oR else np.nan
     tL = angle_from_slope(oL[1], -1) if oL else np.nan
     rms = max(oR[3] if oR else 9.0, oL[3] if oL else 9.0)
-    h = float(Hh.max())
+    ww = XR - XL
+    wmax = float(ww.max()) if ww.size else 0.0
+    ds = ww >= 0.4 * wmax if wmax > 0 else np.zeros(ww.size, bool)
+    y_top = float(Y[ds].min()) if ds.any() else float(Y.min())
+    h = float(y0 - y_top)                    # 液珠高度（不含上面那段针管）
     th_c = _circle_check(Y, XL, XR, y0, win, h)
     w_at = float(np.interp(y0, Y, XR - XL))
     out.update(theta=float(np.nanmean([tL, tR])),
