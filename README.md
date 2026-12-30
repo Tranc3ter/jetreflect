@@ -480,7 +480,7 @@ python scripts/11_plot_velocity.py "<根目录>" [--out 目录]
 
 ```bash
 python scripts/12_overlay_video.py "<组目录>" [--out 视频.mp4|目录] \
-    [--fps 30] [--scale 1.5] [--stride 1] [--start 0] [--end -1] [--no-panel] \
+    [--fps 30] [--scale 1.5] [--stride 1] [--start 0] [--end -1] \
     [--overlay jet|slip|both|none] [--slip-dir slip_length]
 ```
 
@@ -495,7 +495,8 @@ python scripts/12_overlay_video.py "<组目录>" [--out 视频.mp4|目录] \
 | 灰色虚线 | 法线 |
 | 橙色圆点 | 冲击点 |
 | 左下角 | 颜色图例 |
-| 左上角 | 帧号 / θi / θr / ρ / 状态（`--no-panel` 可去掉） |
+
+> 左上角的帧号/角度信息面板已去掉（`--no-panel` 参数也删了）。
 
 `--overlay` 选择叠加内容：`jet`（默认，上面的射流元素）/ `slip`（滑移长度：品红卡尺=接触起点、红卡尺=脱离点，长度 = 两者沿板距离）/ `both` / `none`（只有原始帧）。
 `--slip-dir` 指定滑移结果目录（默认 `<组>/slip_length`）。
@@ -504,6 +505,21 @@ python scripts/12_overlay_video.py "<组目录>" [--out 视频.mp4|目录] \
 给纯文件名（写在组目录下）、或给完整路径（如 `D:\videos\M008.mp4`）。
 2001 帧、1.5×（960×720）、30 fps 约 2 分钟渲染，文件 30 MB 左右。
 编码 `mp4v`（H.264 兼容容器），PowerPoint 可直接插入播放。
+
+#### 12.1 `make_videos.bat` — 批量出视频（Windows，可改）
+
+放在 `jetreflect/` 根目录（和 `scripts/` 同级）：
+
+```bat
+make_videos.bat "D:\data_cl\1.5ms-1"
+```
+
+- 遍历大组下所有含 `jet_angle\result.json` 的子文件夹，逐个调用 `12_overlay_video.py`；
+- 视频写在**各小组文件夹里**，文件名 = `<组文件夹名>_overlay_fps30_s1.5_k1_jet.mp4`；
+- 顶部可改：`ROOT_DEFAULT`（双击运行时的默认大组）、`PY`、`SCRIPT`、`FPS`、`SCALE`、
+  `STRIDE`、`START`、`END`、`MODE`（jet/slip/both）、`EXTRA`（额外参数，如 `--workers 4`）、
+  `TAG`（文件名里的参数标签）、`SKIP_EXISTING`（1=已有同名视频就跳过，0=覆盖）；
+- 大组本身就是一个小组也能处理；失败的小组会汇总并在最后退出码 1。
 
 ---
 

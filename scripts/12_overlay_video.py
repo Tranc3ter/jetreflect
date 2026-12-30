@@ -153,26 +153,6 @@ def _text_patch(text, fs, color):
     return np.asarray(im)
 
 
-def _panel_patch(lines, fs, pad=10, gap=6, alpha=150):
-    """左上角半透明信息面板（RGBA 小图）。lines: [(text, rgba)]"""
-    f = font(fs)
-    probe = ImageDraw.Draw(Image.new("RGBA", (1, 1), (0, 0, 0, 0)))
-    wmax = max(probe.textlength(t, font=f) for t, _ in lines)
-    htot = len(lines) * (fs + gap)
-    w = int(math.ceil(wmax)) + 2 * pad
-    h = int(math.ceil(htot)) + 2 * pad - gap
-    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    d.rounded_rectangle((0, 0, w - 1, h - 1), radius=8,
-                        fill=(0, 0, 0, alpha),
-                        outline=(255, 255, 255, 60), width=1)
-    y = pad
-    for t, col in lines:
-        d.text((pad, y), t, font=f, fill=col)
-        y += fs + gap
-    return np.asarray(im)
-
-
 def _paste(dst, rgba, xy):
     """把 RGBA 小图贴到 BGR 帧上（带 alpha 混合）。"""
     x, y = int(xy[0]), int(xy[1])
@@ -240,8 +220,6 @@ def main(argv=None):
     ap.add_argument("--stride", type=int, default=1)
     ap.add_argument("--start", type=int, default=0)
     ap.add_argument("--end", type=int, default=-1)
-    ap.add_argument("--no-panel", action="store_true",
-                    help="不画左上角的帧号/角度信息框")
     ap.add_argument("--overlay", choices=["jet", "slip", "both", "none"],
                     default="jet",
                     help="叠加内容：jet=射流（默认）/ slip=滑移长度 / both / none")
@@ -300,7 +278,6 @@ def main(argv=None):
     legend = (_legend_patch(legend_items, int(14 * s / 1.5), s)
               if legend_items else None)
     legend_xy = (8, vh - (legend.shape[0] if legend is not None else 0) - 12)
-    fs_panel = int(17 * s / 1.5)
     fs_slip = int(15 * s / 1.5)
 
     def render_one(i):
@@ -372,35 +349,6 @@ def main(argv=None):
                 txt += " = %.3f mm" % sr["slip_mm"]
             patch = _text_patch(txt, fs_slip, C_SLIP)
             _paste(img, patch, S((pe[0] + 8, pe[1] - 22)))
-
-        # ---- 信息面板 ----
-        if not args.no_panel:
-            st = fr.get("status", "?")
-            st_txt, st_col = {"ok": ("有效", C_OK), "none": ("无出流", C_NONE),
-                              "invalid": ("无效", C_BAD)}.get(st, (st, C_NRM))
-            lines = [("帧 %d / %d" % (i + 1, len(frames)),
-                      (255, 255, 255, 255))]
-            if ok:
-                lines.append(("θi = %.2f°    θr = %.2f°"
-                              % (fr["theta_i"], fr["theta_r"]),
-                              (255, 255, 255, 255)))
-                rho_txt = ("%.2f" % fr["rho"]) if fr.get("rho") is not None \
-                    else "—"
-                lines.append(("ρ = %s     %s" % (rho_txt, st_txt), st_col))
-            else:
-                lines.append(("θi = %.2f°" % fr["theta_i"]
-                              if fr.get("theta_i") is not None else "θi = —",
-                              (255, 255, 255, 255)))
-                lines.append(("θr = —", (200, 200, 200, 255)))
-                lines.append((st_txt, st_col))
-            if draw_slip:
-                if sr and sr.get("status") == "ok":
-                    lines.append(("L = %.1f px  %.3f mm"
-                                  % (sr["slip_px"], sr.get("slip_mm") or 0.0),
-                                  C_SLIP + (255,)))
-                else:
-                    lines.append(("L = —", (200, 200, 200, 255)))
-            _paste(img, _panel_patch(lines, fs_panel), (14, 14))
 
         # ---- 底部图例 ----
         if legend is not None:
