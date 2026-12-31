@@ -94,6 +94,26 @@ def _measure_one(scene, path, frame, row, params, ppm):
                         params=params, px_per_mm=ppm)
 
 
+def _flag_outliers(rows, k=3, rel=0.35, abs_px=8.0):
+    """时间一致性：和前后各 k 帧的中位数差太多的孤立跳变标记出来（outlier=1）。
+
+    只做标记，不改数值；汇总/统计里跳过 outlier 帧。
+    """
+    ok = [r for r in rows if r.get("status") == "ok"
+          and r.get("slip_px") is not None]
+    vals = [float(r["slip_px"]) for r in ok]
+    for j, r in enumerate(ok):
+        nb = [vals[i] for i in range(max(0, j - k), min(len(ok), j + k + 1))
+              if i != j]
+        r["outlier"] = 0
+        if len(nb) < 2:
+            continue
+        nb.sort()
+        med = nb[len(nb) // 2]
+        if abs(vals[j] - med) > max(abs_px, rel * abs(med)):
+            r["outlier"] = 1
+
+
 def run(root, group, cfg, frames=None, n_random=None, out_name="slip_length",
         review=False, force=False, seed=0, verbose=True, workers=None):
     scene, why = pipeline.build_scene(group, cfg)
@@ -155,6 +175,7 @@ def run(root, group, cfg, frames=None, n_random=None, out_name="slip_length",
                 prog.update(k + 1)
     if prog:
         prog.finish()
+    _flag_outliers(rows)
     for r, i in zip(rows, idx):
         r["file"] = os.path.basename(images[i])
         if review:

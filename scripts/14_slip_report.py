@@ -72,7 +72,7 @@ def _plot_group(od, group, fr):
                                               "DejaVu Sans"]
     matplotlib.rcParams["axes.unicode_minus"] = False
     import numpy as np
-    ok = [r for r in fr if r.get("status") == "ok"]
+    ok = [r for r in fr if r.get("status") == "ok" and not r.get("outlier")]
     if not ok:
         return None
     f = [r["frame"] for r in ok]
@@ -191,7 +191,7 @@ def main(argv=None):
         if not res:
             continue
         fr = res.get("frames") or []
-        ok = [r for r in fr if r.get("status") == "ok"]
+        ok = [r for r in fr if r.get("status") == "ok" and not r.get("outlier")]
         mpx, spx, mpx_med = _stats([r.get("slip_px") for r in ok])
         mmm, smm, mmm_med = _stats([r.get("slip_mm") for r in ok])
         rows.append({

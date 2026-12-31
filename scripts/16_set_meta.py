@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""把组的元数据登记到 baseline.json（供 03 的 summary 用）。
+"""把组的元数据登记到 baseline.json（供 03 的 summary 用），并顺手刷新汇总表。
 
     python scripts/16_set_meta.py "<根目录或组目录>" --contact-angle 60 --flow-rate 12.5 --needle-id 0.5
     python scripts/16_set_meta.py "<根目录>" --group M001 --needle-id 0.5
@@ -12,6 +12,9 @@
     "meta_source": "manual",
     "meta_updated": "2026-..."
 只给哪一项就写哪一项，其它项不动。
+写完后自动调用 pipeline.write_summary / write_summary_figure，刷新根目录的
+ jet_angle_summary.csv/json 和 fig_summary.png（等价于再跑一次 03 的汇总 + 04 的汇总图），
+不需要另跑汇总；--dry-run 只打印不写也不刷新。
 """
 import argparse
 import datetime as _dt
@@ -84,6 +87,14 @@ def main(argv=None):
         os.replace(tmp, p)
         print("  [ok]  %-22s %s" % (g["name"], ", ".join(
             "%s=%s" % (k, v) for k, v in give)))
+    if args.dry_run:
+        return 0
+    # 顺手刷新汇总（= 03 的 write_summary + 04 的汇总图），不用再另外跑汇总
+    cfg = pipeline.load_config(root)
+    print("刷新汇总 ...")
+    js = pipeline.write_summary(root, None, cfg)
+    if js:
+        pipeline.write_summary_figure(root)
     return 0
 
 

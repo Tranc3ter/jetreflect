@@ -30,6 +30,9 @@ DEFAULT = {
     "gap_min": 2.0,       # 射流内暗边离开板面（亮隙）超过这么多 px 就算脱离
     "gap_run": 8,         # 窗口内至少有这么多行是"已脱离"
     "gap_win": 20,        # 窗口长度（行）
+    "thick_gap": 4,       # 厚度测量时允许中间夹几 px 亮（板面镜面亮线）
+    "false_sep_win": 60,  # 候选脱离点后检查"又贴回板面"的窗口（行）
+    "attach_run": 8,      # 连续贴板这么多行 → 候选是冲击点附近的假分离
     "core_contrast": 40.0,  # 亮核判定：峰值 >= bg - core_contrast（比 02 的 12 松）
 }
 
@@ -56,8 +59,12 @@ def _impact(scene, img, row=None):
     return None if imp is None else np.asarray(imp, float)
 
 
-def _thickness_vals(vals, vs, thr):
-    """从板面向外连续暗区的厚度（px）；没有液体返回 0。"""
+def _thickness_vals(vals, vs, thr, gap=2):
+    """从板面向外连续暗区的厚度（px）；没有液体返回 0。
+
+    ``gap``：允许中间夹几 px 亮（板面在液体一侧常有一条 2-4 px 的镜面亮线，
+    基线画在板内时会把暗区截断）——超过 gap 才算断开。
+    """
     dark = vals < thr
     if not dark.any():
         return 0.0
@@ -70,22 +77,21 @@ def _thickness_vals(vals, vs, thr):
             miss = 0
         else:
             miss += 1
-            if miss > 2:
+            if miss > gap:
                 break
     return float(vs[last])
 
 
-def _thickness(V, xs, vs, y, thr):
+def _thickness(V, xs, vs, y, thr, gap=2):
     """从板面向外连续暗区的厚度（px）；没有液体返回 0。"""
-    return _thickness_vals(V.img[y, xs].astype(np.float32), vs, thr)
+    return _thickness_vals(V.img[y, xs].astype(np.float32), vs, thr, gap)
 
 
-def _detach_vals(vals, vs, bg, p, cslip=None):
-    """返回 (亮隙宽, 射流暗带起点)（px）；识别不到返回 (None, None)。
+def _detach_state(vals, vs, bg, p, cslip=None):
+    """返回 (亮隙宽, 射流暗带起点, 状态)。
 
-    2 段暗带（板面暗带 + 射流暗带）且中间是亮隙：已分离；
-    3 段（板面暗带 + 射流内暗边 + 射流外暗边）：已分离，亮隙取内暗边与前面一段之间；
-    只有 1 段：还贴着板。
+    状态：``sep`` = 已分离（2 段暗带 + 亮隙，或 3 段暗带 + 亮核）；
+    ``attached`` = 只有 1 段暗带（液体还贴着板面）；``unknown`` = 认不出来。
     """
     thr = bg - float(p["cmin"])
     wmin = float(p.get("bright_min_width", 2.0))
@@ -94,7 +100,7 @@ def _detach_vals(vals, vs, bg, p, cslip=None):
     cmin_core = float(cslip.get("core_contrast", 40.0))
     idx = np.nonzero(vals < thr)[0]
     if idx.size == 0:
-        return None, None
+        return None, None, "unknown"
     cut = np.nonzero(np.diff(idx) > 1)[0]
     runs = []
     st = 0
@@ -103,39 +109,79 @@ def _detach_vals(vals, vs, bg, p, cslip=None):
         st = c + 1
     runs.append((int(idx[st]), int(idx[-1])))
     if len(runs) < 2:
-        return None, None
+        return None, None, "attached"
     if len(runs) == 2:
         # 只有 2 段：板面暗带 + 射流暗带。中间那条亮带就是"离开板面"后的间隙
         # （贴着板时整个暗区连成一段，所以第一行分裂就是脱离点）。
         p0, p1 = runs[0]
         j0, j1 = runs[1]
         if j1 > vals.size - 4:
-            return None, None
+            return None, None, "unknown"
         c0, c1 = p1 + 1, j0 - 1
         if c1 - c0 < wmin or c1 - c0 > wmax:
-            return None, None
+            return None, None, "unknown"
         if float(vals[c0:c1 + 1].max()) < bg - cmin_core:
-            return None, None
-        return float(vs[j0] - vs[p1]), float(vs[j0])
-    if len(runs) < 3:
-        return None, None
+            return None, None, "unknown"
+        return float(vs[j0] - vs[p1]), float(vs[j0]), "sep"
     in0, in1 = runs[-2]                    # 射流的内暗边（靠板一侧）
     out0, out1 = runs[-1]                  # 射流的外暗边
     if in0 < 3 or out1 > vals.size - 4:
-        return None, None                  # 贴着窗口 / 被窗口截断
+        return None, None, "unknown"       # 贴着窗口 / 被窗口截断
     c0, c1 = in1 + 1, out0 - 1             # 两暗边之间的亮核
     if c1 - c0 < wmin or c1 - c0 > wmax:
-        return None, None
+        return None, None, "unknown"
     core = vals[c0:c1 + 1]
     peak = float(core.max())
     if peak < bg - cmin_core:              # 没有亮核 → 不是射流
-        return None, None
-    return float(vs[in0] - vs[runs[-3][1]]), float(vs[in0])
+        return None, None, "unknown"
+    return float(vs[in0] - vs[runs[-3][1]]), float(vs[in0]), "sep"
+
+
+def _detach_vals(vals, vs, bg, p, cslip=None):
+    """返回到 (亮隙宽, 射流暗带起点)（px）；识别不到返回 (None, None)。"""
+    gap, start, _st = _detach_state(vals, vs, bg, p, cslip)
+    return gap, start
 
 
 def _detach_gap(V, xs, vs, y, bg, p, cslip=None):
     """亮隙宽（px）；识别不到射流返回 None。"""
     return _detach_vals(V.img[y, xs].astype(np.float32), vs, bg, p, cslip)[0]
+
+
+def _first_detach(us, sep, att, gspan=8, gwin=20, rwin=60, arun=8):
+    """第一段"持续脱离"的 u；排除冲击点附近的假分离。
+
+    sep[i]  = 该行已脱离（亮隙 >= gap_min）
+    att[i]  = 该行"贴着板"（截面只有 1 段暗带）
+    候选点后 rwin 行内若出现连续 >= arun 行的贴板，说明候选是波动/噪声造成的
+    假分离，跳过它继续找。
+    """
+    i0 = 0
+    while i0 < len(sep):
+        cand = None
+        for i in range(i0, len(sep)):
+            if not sep[i]:
+                continue
+            j = min(len(sep), i + gwin)
+            if sum(sep[i:j]) >= gspan:
+                cand = i
+                break
+        if cand is None:
+            return None
+        lim = min(len(att), cand + rwin)
+        run, long_att = 0, None
+        for k in range(cand, lim):
+            if att[k]:
+                run += 1
+                if run >= arun:
+                    long_att = k
+                    break
+            else:
+                run = 0
+        if long_att is None:
+            return float(us[cand])
+        i0 = long_att + 1
+    return None
 
 
 def _inside(V, x0, y, w, h):
@@ -185,6 +231,7 @@ def measure(scene, path, frame=None, row=None, params=None, px_per_mm=None):
     out["u_imp"] = y_imp
     bg = float(np.percentile(V.img[::4, ::4], 80))
     thr = bg - float(prm["dark_margin"])
+    tgap = int(prm.get("thick_gap", 4))
     vs = np.arange(prm["v_min"], prm["v_max"] + 0.01, 1.0)
     xs = np.round(x0 + sgn * vs).astype(int)
     ok = (xs >= 0) & (xs < V.size[0])
@@ -210,17 +257,20 @@ def measure(scene, path, frame=None, row=None, params=None, px_per_mm=None):
     vd, xd = vd[okd], xd[okd]
 
     # 一次扫描同时算厚度 h(u)、脱离亮隙、射流内暗边位置
-    us, hs, gps, eps = [], [], [], []
+    us, hs, gps, eps, sts = [], [], [], [], []
     for du in range(0, int(prm["max_run"]) + 1):
         yy = int(round(y_imp + d * du))
         if yy < 2 or yy >= hv - 2 or not _inside(V, x0, yy, w0, h0):
             break
         us.append(float(du))
         rowv = V.img[yy]
-        hs.append(_thickness_vals(rowv[xs].astype(np.float32), vs, thr))
-        gp, ep = _detach_vals(rowv[xd].astype(np.float32), vd, bg, p2, prm)
+        hs.append(_thickness_vals(rowv[xs].astype(np.float32), vs, thr,
+                                  tgap))
+        gp, ep, st = _detach_state(rowv[xd].astype(np.float32), vd, bg, p2,
+                                   prm)
         gps.append(gp)
         eps.append(ep)
+        sts.append(st)
     if len(us) < 5:
         out["why"] = "plate too short in view"
         return out
@@ -232,7 +282,7 @@ def measure(scene, path, frame=None, row=None, params=None, px_per_mm=None):
     for du in range(30, 140, 9):
         yy = int(round(y_imp - d * du))
         if 2 <= yy < hv - 2 and _inside(V, x0, yy, w0, h0):
-            bare.append(_thickness(V, xs, vs, yy, thr))
+            bare.append(_thickness(V, xs, vs, yy, thr, tgap))
     if len(bare) >= 3:
         bare_px = float(np.median(bare))
     else:
@@ -244,15 +294,11 @@ def measure(scene, path, frame=None, row=None, params=None, px_per_mm=None):
     gmin = float(prm.get("gap_min", 2.0))
     gspan = int(prm.get("gap_run", 8))
     gwin = int(prm.get("gap_win", 20))
+    rwin = int(prm.get("false_sep_win", 60))   # 候选后检查"又贴回去"的窗口（行）
+    arun = int(prm.get("attach_run", 8))       # 连续贴板这么多行 → 候选是假分离
     sep = [(gp is not None and gp >= gmin) for gp in gps]
-    u_first = None
-    for i in range(len(sep)):
-        if not sep[i]:
-            continue
-        j = min(len(sep), i + gwin)
-        if sum(sep[i:j]) >= gspan:
-            u_first = float(us[i])
-            break
+    att = [(st == "attached") for st in sts]
+    u_first = _first_detach(us, sep, att, gspan, gwin, rwin, arun)
 
     # 脱离点 = 第一段持续分离的位置（射流暗带和板面暗带开始分开的那一行）
     u_det = u_first
@@ -296,20 +342,27 @@ def measure(scene, path, frame=None, row=None, params=None, px_per_mm=None):
     p_end = V.minv[:, :2].dot([x0, y_end]) + V.minv[:, 2]
     out["p_end"] = [float(p_end[0]), float(p_end[1])]
 
-    # 起点：液膜与板面接触的最上游端（相对冲击点，负 u）
-    thr_c = bare_px + float(prm["thick_margin"])
-    up_last, up_miss = 0, 0
-    for du in range(1, int(prm.get("max_up", 120)) + 1):
+    # 起点：与脱离点对称——射流与板面之间的亮隙"闭合"处（相对冲击点，负 u）。
+    # 从冲击点往上游扫：靠近冲击点是 attached（液体贴板），再往上游是 sep
+    # （射流离开板面、中间有亮隙）。取最上游那段"持续 sep"的下游边界前一行。
+    max_up = int(prm.get("max_up", 120))
+    up_us, up_sep = [], []
+    for du in range(1, max_up + 1):
         yy = int(round(y_imp - d * du))
         if yy < 2 or yy >= hv - 2 or not _inside(V, x0, yy, w0, h0):
             break
-        if _thickness(V, xs, vs, yy, thr) > thr_c:
-            up_last = du
-            up_miss = 0
-        else:
-            up_miss += 1
-            if up_miss > 5:
-                break
+        up_us.append(float(du))
+        st = _detach_state(V.img[yy][xd].astype(np.float32), vd, bg, p2,
+                           prm)[2]
+        up_sep.append(st == "sep")
+    up_last = 0.0
+    for i in range(len(up_sep)):
+        if not up_sep[i]:
+            continue
+        j = min(len(up_sep), i + gwin)
+        if sum(up_sep[i:j]) >= gspan:
+            up_last = max(0.0, float(up_us[i]) - 1.0)
+            break
     out["contact_up_px"] = float(up_last)
     y_c = y_imp - d * up_last
     p_c = V.minv[:, :2].dot([x0, y_c]) + V.minv[:, 2]

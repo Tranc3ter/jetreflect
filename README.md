@@ -69,7 +69,7 @@ pip install -r requirements.txt        # numpy scipy opencv-python matplotlib
 | 13 | `13_measure_slip.py` | 滑移长度（液膜沿板面长度）测量 | 否 | `<组>/slip_length/*` |
 | 14 | `14_slip_report.py` | 滑移长度审核 + 汇总 | 否 | `slip_montage.png`、`slip_summary.*` |
 | 15 | `15_rename_all.py` | 把各组文件夹改名为 `入射角_反射角_速度_备注` | 否 | 改名 + 同步各 json/csv 的 group |
-| 16 | `16_set_meta.py` | 登记接触角 / 流量 / 针管内径 | 否 | `baseline.json` 的 `contact_angle_deg` / `flow_rate_mlmin` / `needle_id_mm` |
+| 16 | `16_set_meta.py` | 登记接触角 / 流量 / 针管内径（并刷新汇总） | 否 | `baseline.json` 的 `contact_angle_deg` / `flow_rate_mlmin` / `needle_id_mm` + 根目录 `jet_angle_summary.*` / `fig_summary.png` |
 | 20 | `20_measure_contact_angle.py` | 接触角：框选液珠 → 逐帧测 → 拖动选有效范围 | 否 | `<图片文件夹>/result/*` |
 
 * **1–4 是主链**：标线 → 测量 → 签核（顺带出表） → 出图。
@@ -538,6 +538,10 @@ python scripts/13_measure_slip.py "<根目录或组目录>" \
 * `contact_up_px`：接触起点在冲击点上游多少 px；
 * `u_start_px/u_end_px`（诊断）：接触起点、脱离点相对冲击点的 u 坐标。
 
+* **接触起点（上游，与脱离点对称）**：从冲击点往上游扫，`_detach_state` 的状态
+  靠近冲击点是 `attached`（射流贴板），再往上游是 `sep`（射流离开板面、中间有亮隙）；
+  取最上游那段“持续 sep”（`gap_run/gap_win` 同样规则）的下游边界前一行 → `contact_up_px`；
+  之前用“暗厚度 > 裸板+3”找上游，会把板面一条 6–10 px 的暗带当成液体、up 偏大，已改掉；
 **脱离判据**（亮核判据来自 `v2._bright_axis`，脱离判据是本模块自己的）：
 
 * 把画面转到板面竖直（同一个 `View`）；
@@ -548,10 +552,19 @@ python scripts/13_measure_slip.py "<根目录或组目录>" \
   更下游内/外暗边分开（3 段）时同样算已脱离；
 * 亮隙 ≥ 2 px（`gap_min`），且在 20 行窗口（`gap_win`）里 ≥ 8 行（`gap_run`）如此；
 * **脱离点 = 第一段持续分离的位置**（即截面暗带第一次分裂的那一行），写入 `u_first_sep`；
+  但候选点后 `false_sep_win`（默认 60）行内若又出现连续 `attach_run`（默认 8）行的
+  **贴板**（截面只有 1 段暗带），说明候选是冲击点附近射流波动/噪声造成的假分离，
+  跳过它继续找（`_first_detach`）；两个参数可在 config 的 `slip` 里覆盖；
   > 历史：旧版用“亮隙 ≥ 8 px、连续 10 行”的阈值位置 → 会推向下游；再后来用射流内暗边
   > 拟合外推到板面线；现在按“暗带第一次分裂”取，22_74_1-5_concave 帧 1 = 60 px，
-  > 与手工标注（~59 px）一致；
-* 找不到分离段就退回旧的“膜厚法”（`source=film`），再不行记 `none`。
+  > 与手工标注（~59 px）一致；63_73_1-5 的 10 帧（0.5%）脱离点闪回冲击点 → 加假分离过滤；
+* 找不到分离段就退回旧的“膜厚法”（`source=film`），再不行记 `none`；
+* **厚度测量**（`_thickness_vals`）：从基线往液体一侧数连续暗区，允许中间夹 ≤ `thick_gap`
+  （默认 4 px）的亮——板面在液体一侧常有一条 2–4 px 的**镜面亮线**（灰度 ~195–210，
+  正好在阈值 `bg-30`≈203 附近），基线画在板内几 px 时会把暗区截断、上游接触起点被认到冲击点
+  （`contact_up_px=0`，滑移只剩下游一半）。`thick_gap` 可在 config 的 `slip` 里覆盖；
+* **时间一致性**（`13_measure_slip`）：逐帧滑移与前后各 3 帧的中位数差 > max(8 px, 35%)
+  的孤立跳变记为 `outlier=1`，汇总/统计（`pipeline._slip_means`、`14_slip_report`）跳过它。
 
 其他：
 
@@ -617,8 +630,10 @@ python scripts/16_set_meta.py "<根目录或组目录>" \
 写进每组 `baseline.json`：`contact_angle_deg`（接触角，°）、`flow_rate_mlmin`（流量，mL/min）、
 `needle_id_mm`（针管内径，mm），并记 `meta_source` / `meta_updated`。
 只给哪一项就写哪一项；不给任何值则只打印当前登记情况。
-之后重跑 `03_review.py`，这些值就会出现在 `jet_angle_summary.csv` 的对应列里
-（没登记的为空；也可以在 `jet_angle_config.json` 里给整个数据集设默认值）。
+写完后**自动刷新汇总**：调用 `pipeline.write_summary` + `write_summary_figure`，
+覆盖根目录 `jet_angle_summary.csv/json` 和 `fig_summary.png`——等价于再跑一次 03/04 的汇总，
+**不用另外跑汇总**；`--dry-run` 只打印、不写也不刷新。
+（没登记的列仍为空；也可以在 `jet_angle_config.json` 里给整个数据集设默认值。）
 
 ---
 
@@ -865,3 +880,4 @@ python tests/test_pipeline.py    # 端到端 measure -> report -> sample
 | 1.3 | 轴线优先、去 0.5° 门限、绿线只画拟合段、无向直线基线、ρ>10 记 none |
 | **1.4** | 逐组速度（`07_set_velocity.py` + `baseline.json`）、θr–θi/ρ–θi 单张图、θr/ρ–V 图、叠加视频、`velocity_source` |
 | **1.5** | 出流改**亮轴**（亮带必须被两条暗边夹住），删除 `_envelope`/`_midline` 与 `theta_r_env`/`d_axis_env` |
+| **1.6** | 滑移长度：起点=**接触起点 → 脱离点**（去掉 c 版）；脱离=第一段持续分离（`_detach_state` sep/attached/unknown 三态），加**假分离过滤**（候选后 60 行内又连续 ≥8 行贴板就跳过）；上游起点改成**亮隙闭合**（与脱离点对称）；厚度测量允许跨 `thick_gap`=4 px 的**板面镜面亮线**；`13_measure_slip` 加时间一致性 `outlier`（±3 帧中位数，>max(8px,35%)）；`15_rename_all` 重名自动 `_1/_2`；`12_overlay_video` 去掉左上角信息栏（删 `--no-panel`）；新增 `make_videos.bat`（批量出视频）、`20_measure_contact_angle.py`（接触角：第一帧框选 ROI、拖动选有效范围、剔除中位数 ±7° 外）；`07_set_velocity` 增加针管内径 → 自动算流量；汇总表增加 contact_angle / velocity / flow / needle / slip 列；`16_set_meta` 写完元数据自动刷新汇总（不用再跑 03） |

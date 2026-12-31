@@ -767,7 +767,7 @@ def _slip_means(group):
     """(slip_px_mean, slip_mm_mean)."""
     js = read_json(os.path.join(group["dir"], "slip_length",
                                 "result.json")) or {}
-    frames = [r for r in (js.get("frames") or []) if r.get("status") == "ok"]
+    frames = [r for r in (js.get("frames") or []) if r.get("status") == "ok" and not r.get("outlier")]
     return (_mean_or_none([r.get("slip_px") for r in frames]),
             _mean_or_none([r.get("slip_mm") for r in frames]))
 
